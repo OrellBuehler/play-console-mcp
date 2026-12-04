@@ -302,9 +302,6 @@ impl S {
                 if self.optional {
                     return None;
                 }
-                if let Kind::Enum(values) = &self.kind {
-                    return self.fail(path, issues, invalid_option(values));
-                }
                 return self.fail(path, issues, self.type_error(None));
             }
             Some(v) => v,
@@ -423,7 +420,7 @@ impl S {
             }
             Kind::Enum(values) => match value {
                 Value::String(s) if values.contains(&s.as_str()) => Some(value.clone()),
-                _ => self.fail(path, issues, invalid_option(values)),
+                _ => self.fail(path, issues, enum_error(values)),
             },
             Kind::Array { item, min, max } => {
                 let Value::Array(items) = value else {
@@ -496,8 +493,8 @@ impl S {
     }
 
     fn type_error(&self, value: Option<&Value>) -> String {
-        if let (Kind::Enum(_), Some(Value::String(_))) = (&self.kind, value) {
-            return String::new();
+        if let Kind::Enum(values) = &self.kind {
+            return enum_error(values);
         }
         format!(
             "Invalid input: expected {}, received {}",
@@ -512,13 +509,17 @@ impl S {
     }
 }
 
-fn invalid_option(values: &[&str]) -> String {
+fn enum_error(values: &[&str]) -> String {
     let list = values
         .iter()
         .map(|v| format!("\"{v}\""))
         .collect::<Vec<_>>()
         .join("|");
-    format!("Invalid option: expected one of {list}")
+    if values.len() == 1 {
+        format!("Invalid input: expected {list}")
+    } else {
+        format!("Invalid option: expected one of {list}")
+    }
 }
 
 fn received(value: Option<&Value>) -> &'static str {
