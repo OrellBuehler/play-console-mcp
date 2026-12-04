@@ -460,7 +460,7 @@ impl S {
                 }
                 let mut out = Vec::new();
                 for (i, v) in items.iter().enumerate() {
-                    path.push(i.to_string());
+                    path.push(format!("[{i}]"));
                     match item.check(Some(v), path, issues) {
                         Some(v) => out.push(v),
                         None => ok = false,
@@ -536,8 +536,19 @@ fn add(path: &[String], issues: &mut Vec<String>, msg: String) {
     if path.is_empty() {
         issues.push(msg);
     } else {
-        issues.push(format!("{msg} at {}", path.join(".")));
+        issues.push(format!("{msg} at {}", join_path(path)));
     }
+}
+
+fn join_path(path: &[String]) -> String {
+    let mut out = String::new();
+    for (i, seg) in path.iter().enumerate() {
+        if i > 0 && !seg.starts_with('[') {
+            out.push('.');
+        }
+        out.push_str(seg);
+    }
+    out
 }
 
 fn fmt(n: f64) -> String {
@@ -662,7 +673,7 @@ mod tests {
         );
         assert_eq!(
             err_of(json!({"b": "abc", "k": {}, "m": [{"x": 1}, {}]})),
-            "Invalid input: expected string, received number at m.0.x\nInvalid input: expected string, received undefined at m.1.x"
+            "Invalid input: expected string, received number at m[0].x\nInvalid input: expected string, received undefined at m[1].x"
         );
         assert_eq!(
             err_of(json!({"b": "abc", "k": [], "a": null})),
