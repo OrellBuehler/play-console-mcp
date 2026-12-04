@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## What this is
 
 A STDIO MCP server that exposes the **official Google Play Developer API** (`androidpublisher` v3)
@@ -9,9 +7,11 @@ and the **Play Developer Reporting API** (v1beta1) as tools for AI agents, cente
 feedback** (read and reply to Play Store reviews) and **release management** (tracks, promotion,
 staged rollouts, app bundle upload), plus Android vitals (crash/ANR rates, error issues and reports),
 the monetization catalog (subscriptions, one-time products, offers), orders and purchases, and the
-developer account's users and per-app grants. Published to npm
-as `@orellbuehler/play-console-mcp` and run via `npx`; the compiled `dist/index.js` is the `bin`
-entry. See `README.md` for the tool catalog and env-var reference.
+developer account's users and per-app grants. A Rust crate (ported from TypeScript in 0.7.0) that
+builds the binary `play-console-mcp`. It is distributed three ways: GitHub Release assets, `cargo
+install --git`, and the npm package `@orellbuehler/play-console-mcp`, which bundles the prebuilt
+binaries for five platforms behind a tiny Node launcher (`bin/play-console-mcp.js`). See `README.md`
+for the tool catalog and env-var reference.
 
 Note the Android Management API is a **different, unrelated** API for enterprise device management —
 it is not used here.
@@ -19,95 +19,113 @@ it is not used here.
 ## Commands
 
 ```bash
-npm run build         # tsc -p tsconfig.build.json -> dist/
-npm test              # vitest run (all tests)
-npm run test:watch    # vitest watch
-npm run lint          # eslint src
-npm run typecheck     # tsc --noEmit
-npm run format        # prettier --write .
-npm run format:check  # prettier --check . (what CI runs)
+cargo build --release                        # target/release/play-console-mcp
+cargo test                                   # all unit and integration tests
+cargo fmt --check                            # cargo fmt to fix
+cargo clippy --all-targets -- -D warnings
+scripts/check-npm-package.sh                 # needs binaries/linux-x64/play-console-mcp (see below)
 ```
 
 Run a single test file or pattern:
 
 ```bash
-npx vitest run src/__tests__/releases.test.ts
-npx vitest run -t "promote_release"
+cargo test --test releases
+cargo test --test releases promote_release
 ```
 
-CI (`.github/workflows/ci.yml`) runs `format:check`, `lint`, `typecheck`, and `test` + `build` on
-Node 22 and 24 — all must pass. Run them locally before committing.
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, test, a build of all five targets
+(`build.yml`, a reusable workflow also used by `publish.yml`) and `scripts/check-npm-package.sh`.
+Run fmt, clippy and test locally before committing.
+
+## Disk hygiene
+
+`target/` grows to several GB. When work in this repo is finished, run `cargo clean`, and remove any
+temporary worktrees (`git worktree remove`).
 
 ## Architecture
 
-Request flow: `index.ts` reads config, builds the server via `server.ts:createServer(client,
-reportingClient, packageName, allowWrites, allowDestructive, developerId)`, and connects it over stdio. Each tool calls one of
-the two REST clients.
+Request flow: `main.rs` reads `Config::from_env()`, builds two `GooglePlayClient`s (publisher and
+reporting) sharing one `TokenProvider` into a `Ctx`, builds the registry with
+`server.rs:build_registry`, wraps it in `PlayServer` and serves it over stdio with `rmcp`.
 
-- **`src/index.ts`** — entry point. Stdio transport only (single-account).
-- **`src/config.ts`** — reads env at import time and **exits the process** if neither
-  `GOOGLE_SERVICE_ACCOUNT_KEY` nor `GOOGLE_SERVICE_ACCOUNT_KEY_PATH` is set. Exports `config`
-  (including `allowWrites` from `GOOGLE_PLAY_ALLOW_WRITES` and `allowDestructive` from
-  `GOOGLE_PLAY_ALLOW_DESTRUCTIVE`, both off by default, and `developerId` from `GOOGLE_PLAY_DEVELOPER_ID`), `client` (androidpublisher) and
-  `reportingClient` (Play Developer Reporting). Warns on stderr when the destructive flag is set
-  without the writes flag, since it then has no effect.
-- **`src/play/auth.ts`** — `createTokenProvider(auth)`: signs an RS256 service-account JWT with
-  `jose` and exchanges it at `https://oauth2.googleapis.com/token` for an OAuth access token, cached
-  until expiry with a 60 s buffer. The JWT carries **both** scopes (`androidpublisher` and
-  `playdeveloperreporting`), so one provider serves both clients. The key JSON is loaded lazily on
-  first use (inline or from a file path). No `googleapis` / `google-auth-library` dependency.
-- **`src/play/client.ts`** — `GooglePlayClient`, a thin `fetch` wrapper. One class, two instances
-  built from `PUBLISHER_BASE_URL` and `REPORTING_BASE_URL`. `get`/`post`/`put`/`patch`/`del`; `post`
-  takes optional query params (needed for `:commit?changesNotSentForReview`) and tolerates empty
-  response bodies. `upload` posts raw bytes with an explicit `Content-Type` to
-  `PUBLISHER_UPLOAD_BASE_URL` with `uploadType=media` — that host is a separate prefix
-  (`/upload/androidpublisher/v3`), which is why it is its own method; it takes an optional
-  per-call timeout because a bundle upload outlasts the 30 s default. Throws on non-2xx with the
-  response body in the message.
-- **`src/play/edits.ts`** — the Play **edits workflow**, which every release write goes through:
-  `readWithEdit` (insert edit → read → always delete) and `withEdit` (insert → mutate →
+- **`src/main.rs`** — entry point. Prints config warnings to stderr and exits 1 on a config error.
+- **`src/config.rs`** — `Config::from_lookup` parses env: it fails when neither
+  `GOOGLE_SERVICE_ACCOUNT_KEY` nor `GOOGLE_SERVICE_ACCOUNT_KEY_PATH` is set; reads
+  `GOOGLE_PLAY_ALLOW_WRITES` / `GOOGLE_PLAY_ALLOW_DESTRUCTIVE` (`1`/`true`/`yes`, off by default),
+  `GOOGLE_PLAY_PACKAGE_NAME` and `GOOGLE_PLAY_DEVELOPER_ID`; and adds a warning when the destructive
+  flag is set without the writes flag, since it then has no effect.
+- **`src/play/auth.rs`** — `TokenProvider`: signs an RS256 service-account JWT with `ring` and
+  exchanges it at the Google token endpoint for an access token, cached until expiry. The JWT
+  carries **both** scopes (`SCOPES`), so one provider serves both clients. `TokenProvider::fixed`
+  is the test double.
+- **`src/play/client.rs`** — `GooglePlayClient`, a thin `reqwest` wrapper (rustls with the `ring`
+  provider). `Urls` holds the base URLs (`Urls::google()`; `Urls::at_origin` points all of them at
+  one origin, used by tests). `get`/`post`/`put`/`patch`/`del`; `Query` builds query params and skips
+  unset values; `upload` posts raw bytes to the separate upload base URL and takes a per-call
+  timeout (default is 30 s). Non-2xx responses become errors carrying the response body.
+- **`src/play/edits.rs`** — the Play **edits workflow**, which every release write goes through:
+  `read_with_edit` (insert edit → read → always delete) and `with_edit` (insert → mutate →
   `:validate` + delete for a dry run, or `:commit`; delete the edit on failure).
-- **`src/play/format.ts`** — `ok`/`err` (MCP content envelopes; `ok` passes strings through
-  unquoted), `resolvePackage` (per-tool `package_name` overriding `GOOGLE_PLAY_PACKAGE_NAME`,
-  throwing a helpful error if neither is set) and `resolveDeveloper` (the same for `developer_id` /
-  `GOOGLE_PLAY_DEVELOPER_ID`, used by the user tools).
-- **`src/tools/*.ts`** — each exports a `register*Tools(server, client, packageName?)` function that
-  `server.ts` calls: `reviews`, `releases`, `listings`, `artifacts`, `recovery`, `datasafety`,
-  `subscriptions`, `products` (one-time products and `convert_region_prices`), `purchases` (orders
-  and purchases), `users` (all on the publisher client), `vitals` and `apps` (on the reporting
-  client). `reviews` and `releases` take a fourth `allowWrites` argument; the other publisher modules
-  take `allowWrites` and `allowDestructive`. `users` also takes a default developer ID before the
-  gate arguments.
-- **`src/tools/shared.ts`** — Zod shapes reused across tool modules: `packageArg`, `writeShape`
-  (`validate_only`, `changes_not_sent_for_review` and `changes_in_review_behavior`), `releaseNotesSchema`, `pageShape`,
-  `regionsVersionArg`, `updateMaskArg` and `resourceArg` (a pass-through object for resources sent in
-  Google's own format), plus the tool
-  annotation presets (`readOnly`, `additive`, `destructive`) and `UNTRUSTED_NOTE`. Reuse these
-  instead of redeclaring them.
+- **`src/play/format.rs`** — `stringify` (tool result text), `resolve_package` (per-tool
+  `package_name` overriding `GOOGLE_PLAY_PACKAGE_NAME`, erroring if neither is set),
+  `resolve_developer` (the same for `developer_id`) and `encode_uri_component`.
+- **`src/play/fs.rs`** — `read_file`/`read_text` for the tools that upload local files.
+- **`src/registry.rs`** — `Registry::tool(name, description, schema, Ann, handler)` collects tools;
+  `Registry::call` validates arguments against the schema, runs the handler and returns an
+  `Outcome { text, is_error }`. `Ctx` (shared state: both clients, default package and developer,
+  the two gate flags) and `Args` (typed accessors over the validated argument map) are handed to
+  every handler. `Ann` is the annotation preset: `ReadOnly`, `Additive`, `Destructive`.
+- **`src/schema.rs`** — the schema DSL: `string()`, `int()`, `number()`, `boolean()`,
+  `string_enum(&[..])`, `array(..)`, `object(vec![("field", schema)])`, `record()` (free-form
+  object), `unknown()`, with chained `.optional()`, `.describe()`, `.default()`, `.min()`, `.max()`,
+  and so on. One `S` produces both the MCP JSON input schema and the argument validation, whose
+  error messages follow the wording of the former TypeScript/Zod server.
+- **`src/server.rs`** — `build_registry` calls every `tools::*::register`; `PlayServer` implements
+  rmcp's `ServerHandler` on top of the registry. `serverInfo.version` is
+  `env!("CARGO_PKG_VERSION")`.
+- **`src/tools/*.rs`** — one module per area, each exporting `register(&mut Registry)`: `reviews`,
+  `releases`, `listings`, `artifacts`, `recovery`, `datasafety`, `subscriptions`, `products`,
+  `purchases`, `users` (all on the publisher client), `vitals` and `apps` (on the reporting client).
+- **`src/tools/shared.rs`** — schema pieces and helpers reused across modules: `package_arg`,
+  `write_shape` (`validate_only`, `changes_not_sent_for_review`, `changes_in_review_behavior`) with
+  `edit_options`, `release_notes_schema`, `page_shape`, `regions_version_arg`, `update_mask_arg`,
+  `resource_arg`, `merge`, `spread` and `UNTRUSTED_NOTE`. Reuse these instead of redeclaring them.
+- **`src/prelude.rs`** — what tool modules import (`use crate::prelude::*;`): the schema DSL, `Ctx`,
+  `Args`, `Ann`, `Registry`, `Query`, `enc`, the edit helpers, the shared helpers and
+  `json!`/`Value`.
+
+## Adding a tool
+
+1. Pick the module in `src/tools/` and add an `r.tool(name, description, schema, Ann::..., handler)`
+   call in `register`, in the right gate position (below). The handler is
+   `async fn(c: Ctx, a: Args) -> Result<Value>`: resolve the package with `c.package(&a)?`, call
+   `c.client` (publisher) or `c.reporting`, return the Google response.
+2. Add tests in the matching `tests/<module>.rs`: `default_env(register)` starts a wiremock server
+   with the tool registered, `e.script(vec![ok(json!(..))])` queues responses in order,
+   `e.call("tool", json!({..}))` runs it, and `e.requests()`, `e.calls()`, `e.body(i)`, `e.query(i,
+   key)` assert the exact request path, method, query and body. Extend the module's
+   gate test (it asserts the exact `names(register, writes, destructive)` at each level).
+3. If the tool returns text written by strangers, append `UNTRUSTED_NOTE` to its description and add
+   the name to the `UNTRUSTED` list in `tests/server.rs`.
+4. Add the tool to the tool catalog table in `README.md`.
 
 ## Conventions
 
-- **ESM with Node16 module resolution: all relative imports must end in `.js`** (e.g.
-  `import { ok } from "../play/format.js"`), even though the source is `.ts`.
-- **Tool handler shape:** `server.tool(name, description, zodShape, annotations, async (args) => {
-try { return ok(...); } catch (e) { return err(e); } })`. The third argument is a raw Zod shape
-  object. Match this try/catch-`ok`/`err` style exactly.
-- **Every tool has annotations**, taken from the presets in `tools/shared.ts`: `readOnly` for reads,
-  `additive` for writes that only add (`create_track`, `create_recovery_action`,
-  `upload_listing_image`, `create_subscription`, `create_user`, ...), `destructive` for anything that overwrites, deletes or cannot be undone.
-  `server.test.ts` fails when a tool has none.
-- **Text written by strangers is untrusted.** Reviews and error reports can carry prompt injection.
-  So can a subscriber's cancel survey answer (`get_subscription_purchase`).
-  Any tool returning such text appends `UNTRUSTED_NOTE` to its description, and `server.test.ts`
-  asserts the exact list of tools that do.
+- **Every tool has an annotation preset**: `ReadOnly` for reads, `Additive` for writes that only add
+  (`create_track`, `create_recovery_action`, `create_subscription`, `create_user`, ...),
+  `Destructive` for anything that overwrites, deletes or cannot be undone.
+- **Text written by strangers is untrusted.** Reviews and error reports can carry prompt injection,
+  and so can a subscriber's cancel survey answer (`get_subscription_purchase`). Any tool returning
+  such text appends `UNTRUSTED_NOTE` to its description, and `tests/server.rs` asserts that only the
+  listed tools carry it.
 - **Tool args are snake_case** and every field gets a `.describe(...)`. Descriptions are long and
   agent-facing: name the fields that come back, state defaults and limits, and cross-reference
   sibling tools ("Get review IDs from list_reviews").
-- **Every tool takes an optional `package_name`** resolved through `resolvePackage`. The exception
-  is the account-level user tools (`list_users`, `create_user`, `update_user`, `delete_user`), which
-  take `developer_id` instead; the grant tools take both.
+- **Every tool takes an optional `package_name`** (`package_arg()`) resolved through `c.package`. The
+  exception is the account-level user tools (`list_users`, `create_user`, `update_user`,
+  `delete_user`), which take `developer_id` (`c.developer`) instead; the grant tools take both.
 - **Complex resources are passed through as objects.** Subscriptions, one-time products, offers and
-  device tier configs are taken as a `resourceArg` in Google's format with the path IDs and
+  device tier configs are taken as a `resource_arg` in Google's format with the path IDs and
   `packageName` filled in by the handler, rather than rebuilt from flat arguments.
 - **Request shapes come from the discovery document**
   (`https://androidpublisher.googleapis.com/$discovery/rest?version=v3`). Check paths, query params
@@ -115,47 +133,60 @@ try { return ok(...); } catch (e) { return err(e); } })`. The third argument is 
   `oneTimeProducts` but patched under `onetimeproducts`.
 - **Pass the API through, don't fabricate fields.** Surface whatever Google returns rather than
   hand-mapping into a fixed schema, so the server stays correct if fields are added or renamed.
-- **Don't add comments, docstrings, or type annotations** unless they already exist in the file
-  you're editing (per global preference).
+- **Don't add comments or docstrings** (per global preference).
 - **Scope of writes:** review replies, release/track/tester management, store listing and metadata
-  edits (including listing images), app bundle (AAB) upload, device tier config creation, app recovery actions, the Data safety declaration,
-  the subscription and one-time product catalog, order refunds and purchase changes, and users and grants. Do **not** add APK/deobfuscation/expansion file
-  upload, internal app sharing, binary downloads (generated or system APKs), the legacy `inappproducts` API, batch variants of calls that already
-  have a single-item tool, billing-backend calls (plan transitions, offer targeting, `orders.reviewrefund`, external transactions), or Cloud KMS app signing. Every write
-  tool that goes through the edits workflow must keep supporting `validate_only`.
+  edits (including listing images), app bundle (AAB) upload, device tier config creation, app
+  recovery actions, the Data safety declaration, the subscription and one-time product catalog,
+  order refunds and purchase changes, and users and grants. Do **not** add
+  APK/deobfuscation/expansion file upload, internal app sharing, binary downloads (generated or
+  system APKs), the legacy `inappproducts` API, batch variants of calls that already have a
+  single-item tool, billing-backend calls (plan transitions, offer targeting, `orders.reviewrefund`,
+  external transactions), or Cloud KMS app signing. Every write tool that goes through the edits
+  workflow must keep supporting `validate_only`.
 - **Writes are opt-in, and the server is read-only by default.** Write tools are only registered
-  when `allowWrites` is true (`GOOGLE_PLAY_ALLOW_WRITES`), because they sit next to untrusted review
-  text. Implemented as an early `if (!allowWrites) return;` in the register function, with the read
-  tools above it and every write tool below it, so the gating is one obvious line rather than a
+  when `r.ctx.allow_writes` is true (`GOOGLE_PLAY_ALLOW_WRITES`), because they sit next to untrusted
+  review text. Implemented as an early `if !r.ctx.allow_writes { return; }` in `register`, with the
+  read tools above it and every write tool below it, so the gating is one obvious line rather than a
   per-tool condition.
-- **Destructive tools need a second opt-in.** Deletes, bundle and listing image uploads, app recovery writes,
-  the Data safety update, every purchase and order write (refund, revoke, cancel, defer, acknowledge, consume),
-  `migrate_base_plan_prices` and every user and grant write are only registered when `allowDestructive` is true (`GOOGLE_PLAY_ALLOW_DESTRUCTIVE`) as
-  well, via a second early `if (!allowDestructive) return;` below the writes gate. The destructive
-  flag does not imply the writes flag: on its own it registers nothing. Any new delete, binary
-  upload, or irreversible non-edits-workflow write goes below that second line. Catalog creates,
-  updates and state changes (activate/deactivate) sit under the writes gate only.
+- **Destructive tools need a second opt-in.** Deletes, bundle and listing image uploads, app
+  recovery writes, the Data safety update, every purchase and order write (refund, revoke, cancel,
+  defer, acknowledge, consume), `migrate_base_plan_prices` and every user and grant write are only
+  registered when `allow_destructive` is true (`GOOGLE_PLAY_ALLOW_DESTRUCTIVE`) as well, via a
+  second early `if !r.ctx.allow_destructive { return; }` below the writes gate (modules whose writes
+  are all destructive combine both flags in one condition). The destructive flag does not imply the
+  writes flag: on its own it registers nothing. Any new delete, binary upload, or irreversible
+  non-edits-workflow write goes below that second line. Catalog creates, updates and state changes
+  (activate/deactivate) sit under the writes gate only.
 - **Secrets:** the repo is public. Never log the service account key or access tokens; only read
-  them from env. Tests use a locally generated throwaway RSA key.
+  them from env. Tests use the committed throwaway key `tests/fixtures/test-only-rsa-private-key.pem`
+  (not a real credential).
+- **Versions:** `Cargo.toml` and `package.json` must carry the same version
+  (`scripts/check-npm-package.sh` and CI check it).
 
 ## Tests
 
-Tests live in `src/__tests__/*.test.ts`. Tool tests pass a fake `{ tool: (name, desc, schema,
-handler) => ... }` server to the `register*Tools` function to capture handlers, construct a real
-`GooglePlayClient` with a fake token provider (`async () => "tok"`), then stub global `fetch` and
-assert the exact request URL (path + `searchParams`) and request bodies. `releases.test.ts` asserts
-the **order and method of every call** in the edits workflow (insert → get → put → commit, or
-validate + delete), which is the part most likely to regress. `client.test.ts` covers URL building,
-empty bodies and error handling; `auth.test.ts` signs with a generated RSA key and asserts the JWT
-header/claims, both scopes and token caching; `config.ts` reads env at import time and exits if it's
-missing, so `config.test.ts` `vi.resetModules()` + `vi.stubEnv(...)` then dynamically `import()`s it.
+Integration tests live in `tests/*.rs`, one per tool module, plus `auth.rs`, `client.rs`,
+`edits.rs` and `server.rs`; `tests/common/mod.rs` holds the shared harness. Config parsing has unit
+tests in `src/config.rs`. Tool tests run the real registry against a wiremock server with a fixed
+token (`TokenProvider::fixed("tok")`) and assert the exact request path, query and body.
+`releases.rs` asserts the **order and method of every call** in the edits workflow (insert → get →
+put → commit, or validate + delete), which is the part most likely to regress. `auth.rs` signs with
+the fixture key and asserts the JWT header/claims, both scopes and token caching. Gated modules
+assert the **exact list of registered tool names** at each gate level, so a new write tool added
+above a gate fails the test; `server.rs` checks the whole registry per gate level, the annotations
+and which tools are flagged as returning untrusted text.
 
-The fake server's `tool` takes five arguments (name, description, schema, annotations, handler).
-Gated modules (`reviews`, `releases`, `listings`, `artifacts`, `recovery`, `datasafety`, `subscriptions`,
-`products`, `purchases`, `users`) take `allowWrites` (and
-`allowDestructive`) as extra arguments of the test `collect()` helper, defaulting to true, and assert
-the **exact list of registered tool names** at each gate level, so a new write tool added above a
-gate fails the test. `server.test.ts` connects a real `McpServer` to an in-memory client and asserts
-the full tool list per gate level, that every tool carries annotations, and which tools are flagged
-as returning untrusted text. `listings.test.ts`, `artifacts.test.ts` and `datasafety.test.ts` `vi.mock`
-`node:fs/promises` to stub `readFile` for the file upload paths.
+## npm package and CI
+
+`package.json` has no dependencies and no scripts. `bin/play-console-mcp.js` resolves
+`binaries/<platform>-<arch>/play-console-mcp[.exe]`, spawns it with inherited stdio, forwards
+SIGINT/SIGTERM/SIGHUP and mirrors its exit code or signal. `binaries/` is gitignored build output
+filled by CI (`linux-x64`, `linux-arm64` as static musl builds, `darwin-x64`, `darwin-arm64`,
+`win32-x64`). To try the package locally, build a release binary, copy it to
+`binaries/linux-x64/play-console-mcp` (the directory for your platform) and run
+`scripts/check-npm-package.sh`; delete `binaries/` afterwards.
+
+`publish.yml` (GitHub release or manual dispatch) builds all targets through `build.yml`, lays the
+artifacts out under `binaries/`, tests, publishes to npm with trusted publishing (skipping a version
+already on npm) and, for releases, attaches the binaries and `SHA256SUMS` to the release. Every
+action is pinned to a full commit SHA with the version as a trailing comment.
