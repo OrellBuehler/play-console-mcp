@@ -504,8 +504,13 @@ impl S {
     }
 
     fn type_error(&self, value: Option<&Value>) -> String {
-        if let (Kind::Enum(_), Some(Value::String(_))) = (&self.kind, value) {
-            return String::new();
+        if let Kind::Enum(values) = &self.kind {
+            let list = values
+                .iter()
+                .map(|v| format!("\"{v}\""))
+                .collect::<Vec<_>>()
+                .join("|");
+            return format!("Invalid option: expected one of {list}");
         }
         format!(
             "Invalid input: expected {}, received {}",
