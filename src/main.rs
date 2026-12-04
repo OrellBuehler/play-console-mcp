@@ -19,7 +19,7 @@ async fn main() {
         eprintln!("{warning}");
     }
 
-    let urls = Urls::from_env();
+    let urls = Urls::google();
     let http = Arc::new(Http::default());
     let token = Arc::new(TokenProvider::service_account(
         config.auth.clone(),

@@ -10,7 +10,6 @@ pub const PUBLISHER_UPLOAD_BASE_URL: &str =
     "https://androidpublisher.googleapis.com/upload/androidpublisher/v3";
 pub const REPORTING_BASE_URL: &str = "https://playdeveloperreporting.googleapis.com/v1beta1";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-pub const MOCK_ORIGIN_ENV: &str = "PLAY_CONSOLE_MCP_MOCK_ORIGIN";
 
 #[derive(Clone, Debug)]
 pub struct Urls {
@@ -37,13 +36,6 @@ impl Urls {
             upload: format!("{o}/upload/androidpublisher/v3"),
             reporting: format!("{o}/v1beta1"),
             token: format!("{o}/token"),
-        }
-    }
-
-    pub fn from_env() -> Self {
-        match std::env::var(MOCK_ORIGIN_ENV) {
-            Ok(o) if !o.trim().is_empty() => Self::at_origin(o.trim()),
-            _ => Self::google(),
         }
     }
 }

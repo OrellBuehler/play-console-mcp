@@ -4,7 +4,7 @@ use play_console_mcp::play::client::{GooglePlayClient, Http, Urls};
 use play_console_mcp::registry::{Ctx, CtxInner, Outcome, Registry};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -126,18 +126,17 @@ pub fn parsed(outcome: &Outcome) -> Value {
 }
 
 pub fn rsa_pem() -> &'static str {
-    static PEM: OnceLock<String> = OnceLock::new();
-    PEM.get_or_init(|| {
-        let out = std::process::Command::new("openssl")
-            .args([
-                "genpkey",
-                "-algorithm",
-                "RSA",
-                "-pkeyopt",
-                "rsa_keygen_bits:2048",
-            ])
-            .output()
-            .expect("openssl is needed to generate a throwaway test key");
-        String::from_utf8(out.stdout).unwrap()
-    })
+    include_str!("../fixtures/test-only-rsa-private-key.pem")
+}
+
+pub fn rsa_public_key_der() -> Vec<u8> {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let body: String = rsa_pem()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    let pkcs8 = STANDARD.decode(body).unwrap();
+    let pair = ring::signature::RsaKeyPair::from_pkcs8(&pkcs8).unwrap();
+    pair.public().as_ref().to_vec()
 }

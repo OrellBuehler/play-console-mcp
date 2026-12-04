@@ -1,7 +1,7 @@
 mod common;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use common::rsa_pem;
+use common::{rsa_pem, rsa_public_key_der};
 use play_console_mcp::play::auth::{GoogleAuth, TokenProvider, SCOPES};
 use play_console_mcp::play::client::Http;
 use ring::signature::{UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
@@ -43,25 +43,6 @@ fn token_reply(token: &str, expires_in: i64) -> ResponseTemplate {
 
 fn decode(part: &str) -> Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).unwrap()).unwrap()
-}
-
-fn public_key_der() -> Vec<u8> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("openssl")
-        .args(["rsa", "-RSAPublicKey_out", "-outform", "DER"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(rsa_pem().as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap().stdout
 }
 
 #[tokio::test]
@@ -108,7 +89,7 @@ async fn signs_an_rs256_assertion_and_exchanges_it_for_an_access_token() {
 
     let signature = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
     let signed = format!("{}.{}", parts[0], parts[1]);
-    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, public_key_der())
+    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, rsa_public_key_der())
         .verify(signed.as_bytes(), &signature)
         .unwrap();
 }
