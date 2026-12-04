@@ -302,6 +302,18 @@ impl S {
                 if self.optional {
                     return None;
                 }
+                if let Kind::Enum(values) = &self.kind {
+                    let list = values
+                        .iter()
+                        .map(|v| format!("\"{v}\""))
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    return self.fail(
+                        path,
+                        issues,
+                        format!("Invalid option: expected one of {list}"),
+                    );
+                }
                 return self.fail(path, issues, self.type_error(None));
             }
             Some(v) => v,
