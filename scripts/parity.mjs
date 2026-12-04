@@ -137,14 +137,17 @@ async function call(side, tool, toolArgs, routes = []) {
 
 const textOf = (message) => message.result?.content?.[0]?.text;
 
-function compareCalls(a, b) {
+const CONCURRENT = new Set(["get_vitals_freshness"]);
+const sorted = (log) => log.map((entry) => JSON.stringify(canon(entry))).sort();
+
+function compareCalls(a, b, tool) {
   const strip = ({ id, jsonrpc, ...rest }) => rest;
   const nodeText = textOf(a.message);
   const rustText = textOf(b.message);
   const messageSame = same(strip(a.message), strip(b.message));
   const textSame = nodeText === rustText;
   const jsonSame = same(parseMaybe(nodeText), parseMaybe(rustText));
-  const logSame = same(a.log, b.log);
+  const logSame = CONCURRENT.has(tool) ? same(sorted(a.log), sorted(b.log)) : same(a.log, b.log);
   const problems = [];
   if (!(
     messageSame ||
@@ -302,7 +305,7 @@ async function main() {
       total++;
       const a = await call(nodeAll, t.name, bad.value);
       const b = await call(rustAll, t.name, bad.value);
-      const result = compareCalls(a, b);
+      const result = compareCalls(a, b, t.name);
       if (result.ok) ok++;
       else fail(`${t.name} validation [${bad.label}]`, result.problems.join("; "));
     }
@@ -325,7 +328,7 @@ async function main() {
     r.calls.total++;
     const a = await call(nodeAll, item.tool, item.args, item.routes);
     const b = await call(rustAll, item.tool, item.args, item.routes);
-    const result = compareCalls(a, b);
+    const result = compareCalls(a, b, item.tool);
     if (result.ok) r.calls.ok++;
     else fail(`${label} call`, result.problems.join("; "));
 
@@ -333,7 +336,7 @@ async function main() {
     if (!readNode.tools.some((t) => t.name === item.tool)) {
       const x = await call(readNode, item.tool, item.args, item.routes);
       const y = await call(sides.read.rust, item.tool, item.args, item.routes);
-      const gated = compareCalls(x, y);
+      const gated = compareCalls(x, y, item.tool);
       if (!gated.ok) fail(`${label} call in read-only mode`, gated.problems.join("; "));
     }
   }

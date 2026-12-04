@@ -2,6 +2,8 @@ mod common;
 use common::*;
 use play_console_mcp::tools::vitals::{parse_date, register};
 use serde_json::json;
+use wiremock::matchers::path_regex;
+use wiremock::{Mock, ResponseTemplate};
 
 fn range(extra: serde_json::Value) -> serde_json::Value {
     let mut v = json!({"start_date": "2026-08-01", "end_date": "2026-08-13"});
@@ -251,17 +253,18 @@ async fn get_vitals_freshness_reads_the_three_default_metric_sets() {
     ])
     .await;
     let res = e.call("get_vitals_freshness", json!({})).await;
-    let paths: Vec<String> = e
+    let mut paths: Vec<String> = e
         .requests()
         .await
         .iter()
         .map(|r| r.url.path().to_string())
         .collect();
+    paths.sort();
     assert_eq!(
         paths,
         [
-            "/v1beta1/apps/com.acme.app/crashRateMetricSet",
             "/v1beta1/apps/com.acme.app/anrRateMetricSet",
+            "/v1beta1/apps/com.acme.app/crashRateMetricSet",
             "/v1beta1/apps/com.acme.app/errorCountMetricSet",
         ]
     );
@@ -271,11 +274,16 @@ async fn get_vitals_freshness_reads_the_three_default_metric_sets() {
 #[tokio::test]
 async fn get_vitals_freshness_reports_per_metric_set_failures_instead_of_failing() {
     let e = default_env(register).await;
-    e.script(vec![
-        ok(json!({"name": "apps/com.acme.app/crashRateMetricSet", "freshnessInfo": {"freshnesses": []}})),
-        status(403, "no games data"),
-    ])
-    .await;
+    Mock::given(path_regex("crashRateMetricSet$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"name": "apps/com.acme.app/crashRateMetricSet", "freshnessInfo": {"freshnesses": []}}),
+        ))
+        .mount(&e.server)
+        .await;
+    Mock::given(path_regex("slowRenderingRateMetricSet$"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("no games data"))
+        .mount(&e.server)
+        .await;
     let res = e
         .call(
             "get_vitals_freshness",

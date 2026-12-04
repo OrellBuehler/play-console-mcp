@@ -776,6 +776,7 @@ name = "play-console-mcp"
 version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "reqwest",
  "ring",
  "rmcp",

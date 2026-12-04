@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use futures_util::future::join_all;
 
 const DIMENSIONS: [&str; 24] = [
     "apiLevel",
@@ -444,17 +445,20 @@ async fn get_vitals_freshness(c: Ctx, a: Args) -> Result<Value> {
             .map(|s| s.to_string())
             .collect()
     });
-    let mut metric_sets = Vec::new();
-    for set in &sets {
-        let res = c
-            .reporting
-            .get(&format!("/apps/{}/{set}", enc(&pkg)), Query::new())
-            .await;
-        metric_sets.push(match res {
-            Ok(v) => v,
-            Err(e) => json!({"name": format!("apps/{pkg}/{set}"), "error": e.to_string()}),
-        });
-    }
+    let metric_sets = join_all(sets.iter().map(|set| {
+        let (c, pkg) = (&c, &pkg);
+        async move {
+            match c
+                .reporting
+                .get(&format!("/apps/{}/{set}", enc(pkg)), Query::new())
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => json!({"name": format!("apps/{pkg}/{set}"), "error": e.to_string()}),
+            }
+        }
+    }))
+    .await;
     Ok(json!({"packageName": pkg, "metricSets": metric_sets}))
 }
 
