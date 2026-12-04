@@ -302,6 +302,9 @@ impl S {
                 if self.optional {
                     return None;
                 }
+                if let Kind::Enum(values) = &self.kind {
+                    return self.fail(path, issues, invalid_option(values));
+                }
                 return self.fail(path, issues, self.type_error(None));
             }
             Some(v) => v,
@@ -420,18 +423,7 @@ impl S {
             }
             Kind::Enum(values) => match value {
                 Value::String(s) if values.contains(&s.as_str()) => Some(value.clone()),
-                _ => {
-                    let list = values
-                        .iter()
-                        .map(|v| format!("\"{v}\""))
-                        .collect::<Vec<_>>()
-                        .join("|");
-                    self.fail(
-                        path,
-                        issues,
-                        format!("Invalid option: expected one of {list}"),
-                    )
-                }
+                _ => self.fail(path, issues, invalid_option(values)),
             },
             Kind::Array { item, min, max } => {
                 let Value::Array(items) = value else {
@@ -518,6 +510,15 @@ impl S {
         add(path, issues, msg);
         None
     }
+}
+
+fn invalid_option(values: &[&str]) -> String {
+    let list = values
+        .iter()
+        .map(|v| format!("\"{v}\""))
+        .collect::<Vec<_>>()
+        .join("|");
+    format!("Invalid option: expected one of {list}")
 }
 
 fn received(value: Option<&Value>) -> &'static str {
