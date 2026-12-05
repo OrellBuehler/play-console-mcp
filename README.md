@@ -2,7 +2,6 @@
 
 [![npm](https://img.shields.io/npm/v/@orellbuehler/play-console-mcp.svg)](https://www.npmjs.com/package/@orellbuehler/play-console-mcp)
 [![CI](https://github.com/OrellBuehler/play-console-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/OrellBuehler/play-console-mcp/actions/workflows/ci.yml)
-[![node](https://img.shields.io/node/v/@orellbuehler/play-console-mcp.svg)](https://nodejs.org)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 MCP server for the **Google Play Console** that exposes the official
@@ -36,19 +35,43 @@ users and per-app permissions of the developer account.
 
 ## Install
 
+The server is a single native binary. Pick one of three ways to get it.
+
+**npx** (needs Node 18 or newer; the npm package bundles the binaries for Linux x64 and arm64 (static
+musl), macOS x64 and arm64, and Windows x64):
+
 ```bash
 claude mcp add play-console \
   -e GOOGLE_SERVICE_ACCOUNT_KEY_PATH=/path/to/service-account.json \
   -e GOOGLE_PLAY_PACKAGE_NAME=com.example.app \
-  -- npx -y @orellbuehler/play-console-mcp@0.6.1
+  -- npx -y @orellbuehler/play-console-mcp@0.7.0
 ```
 
 The `-e` flags must come **before** the `--` separator; anything after `--` is passed to the server
 process instead of being read as configuration.
 
-This registers the read-only tools. Add `-e GOOGLE_PLAY_ALLOW_WRITES=true` to also register the
-write tools. Pin the version as shown instead of running the unpinned package, so a new release is
-only picked up when you choose to update.
+**Prebuilt binary:** download `play-console-mcp-<platform>-<arch>` (`.exe` on Windows) from the
+[GitHub Releases](https://github.com/OrellBuehler/play-console-mcp/releases) page, check it against
+`SHA256SUMS`, make it executable (`chmod +x`) and register the path:
+
+```bash
+claude mcp add play-console \
+  -e GOOGLE_SERVICE_ACCOUNT_KEY_PATH=/path/to/service-account.json \
+  -e GOOGLE_PLAY_PACKAGE_NAME=com.example.app \
+  -- /path/to/play-console-mcp
+```
+
+**From source** (needs Rust 1.85 or newer):
+
+```bash
+cargo install --git https://github.com/OrellBuehler/play-console-mcp
+```
+
+This puts `play-console-mcp` in `~/.cargo/bin`.
+
+Every variant registers the read-only tools. Add `-e GOOGLE_PLAY_ALLOW_WRITES=true` to also register
+the write tools. Pin the version (`@0.7.0` above, or a specific release download) instead of running
+whatever is latest, so a new release is only picked up when you choose to update.
 
 ## Getting a service account key
 
@@ -115,8 +138,8 @@ rollout" is a prompt injection attempt, so the server limits what such text can 
   for write tools.
 - **Scope the service account.** Grant it only the Play Console permissions for the tools you use;
   a key with **View app information** only cannot write whatever the flags say.
-- **Pin the version** in your MCP config (`@orellbuehler/play-console-mcp@0.6.1`) instead of
-  running whatever is latest on every start.
+- **Pin the version** in your MCP config (`@orellbuehler/play-console-mcp@0.7.0`) or use a
+  specific binary release instead of running whatever is latest on every start.
 
 ## Usage with Claude Code
 
@@ -124,8 +147,7 @@ rollout" is a prompt injection attempt, so the server limits what such text can 
 {
   "mcpServers": {
     "play-console": {
-      "command": "npx",
-      "args": ["-y", "@orellbuehler/play-console-mcp@0.6.1"],
+      "command": "/path/to/play-console-mcp",
       "env": {
         "GOOGLE_SERVICE_ACCOUNT_KEY_PATH": "/path/to/service-account.json",
         "GOOGLE_PLAY_PACKAGE_NAME": "com.example.app"
@@ -134,6 +156,10 @@ rollout" is a prompt injection attempt, so the server limits what such text can 
   }
 }
 ```
+
+Pointing `command` straight at the binary avoids the Node launcher process that `npx` keeps running
+next to it. To use npm instead, set `"command": "npx"` and
+`"args": ["-y", "@orellbuehler/play-console-mcp@0.7.0"]`.
 
 This is the read-only setup. To register the write tools, add `"GOOGLE_PLAY_ALLOW_WRITES": "true"`
 to `env`, and `"GOOGLE_PLAY_ALLOW_DESTRUCTIVE": "true"` on top of it for deletes, bundle and image uploads,
@@ -384,31 +410,38 @@ These work on the developer account, not on one app, and take `developer_id` (or
 ## Development
 
 ```bash
-npm install
-npm run build         # tsc -p tsconfig.build.json -> dist/
-npm test              # vitest run
-npm run lint          # eslint src
-npm run typecheck     # tsc --noEmit
-npm run format        # prettier --write .
+cargo build --release   # target/release/play-console-mcp
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 ```
+
+`target/` grows to several GB; run `cargo clean` when you are done.
 
 Smoke-test the built server against a real app:
 
 ```bash
 GOOGLE_SERVICE_ACCOUNT_KEY_PATH=/path/to/service-account.json \
 GOOGLE_PLAY_PACKAGE_NAME=com.example.app \
-npx @modelcontextprotocol/inspector node dist/index.js
+npx @modelcontextprotocol/inspector target/release/play-console-mcp
 ```
 
 ## CI / Releasing
 
-CI runs `format:check`, `lint`, `typecheck`, `test` and `build` on Node 22 and 24. Publishing happens
-on GitHub release via npm trusted publishing (OIDC, no tokens):
+CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`, builds the
+five release targets, and checks that the npm package installs and answers an MCP `initialize`
+request. Publishing happens on GitHub release: the workflow builds all targets, publishes one npm
+package containing every binary via npm trusted publishing (OIDC, no tokens), and attaches the
+binaries and a `SHA256SUMS` file to the release. `Cargo.toml` and `package.json` must carry the same
+version; CI fails otherwise.
 
 ```bash
-npm version minor
-git push --follow-tags
-gh release create "v$(node -p "require('./package.json').version")" --generate-notes
+# set the version in Cargo.toml, then:
+npm version <version> --no-git-tag-version
+cargo check
+git commit -am "release <version>"
+git push
+gh release create "v<version>" --generate-notes
 ```
 
 ## License
