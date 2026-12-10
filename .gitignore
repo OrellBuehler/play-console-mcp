@@ -7,3 +7,4 @@ binaries/
 !.env.example
 service-account*.json
 *-service-account*.json
+__pycache__/

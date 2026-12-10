@@ -279,6 +279,28 @@ async fn update_subscription_offer_patches_with_the_update_mask() {
 }
 
 #[tokio::test]
+async fn set_subscription_offer_state_activates_an_offer() {
+    let e = default_env(register).await;
+    e.script(vec![ok(json!({"offerId": "trial"}))]).await;
+    e.call(
+        "set_subscription_offer_state",
+        json!({
+            "product_id": "premium",
+            "base_plan_id": "monthly",
+            "offer_id": "trial",
+            "state": "activate",
+        }),
+    )
+    .await;
+    assert_eq!(
+        e.calls().await,
+        [format!(
+            "POST {APP}/subscriptions/premium/basePlans/monthly/offers/trial:activate"
+        )]
+    );
+}
+
+#[tokio::test]
 async fn set_subscription_offer_state_posts_to_the_state_verb() {
     let e = default_env(register).await;
     e.script(vec![ok(json!({"offerId": "trial"}))]).await;

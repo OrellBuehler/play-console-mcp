@@ -25,6 +25,7 @@ cargo build --release                        # target/release/play-console-mcp
 cargo test                                   # all unit and integration tests
 cargo fmt --check                            # cargo fmt to fix
 cargo clippy --all-targets -- -D warnings
+scripts/check-api.sh                         # tests + contract check against the pinned discovery docs
 scripts/check-npm-package.sh                 # needs binaries/linux-x64/play-console-mcp (see below)
 ```
 
@@ -38,6 +39,31 @@ cargo test --test releases promote_release
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, test, a build of all five targets
 (`build.yml`, a reusable workflow also used by `publish.yml`) and `scripts/check-npm-package.sh`.
 Run fmt, clippy and test locally before committing.
+
+## API coverage and drift
+
+- `api/` pins the Google discovery documents the tools are written against
+  (`androidpublisher-v3.json`, `playdeveloperreporting-v1beta1.json`); `api/discovery.version` lists
+  `<api> <version> <revision>` per document. Discovery documents have no release tags and their
+  `revision` moves constantly, so the pin cannot be compared byte for byte with upstream:
+  `scripts/api-contract.py` only checks that the version file matches the revisions inside the
+  documents.
+- With `PLAY_ENDPOINT_LOG` set, the test harness (`Env::call`, plus the tool list in
+  `tests/server.rs`) logs every request a tool makes. `scripts/api-contract.py` matches that log
+  against the pinned documents and fails for a request that no method matches, a deprecated method,
+  a query parameter the method does not list, a tool no test calls, and a method that has neither a
+  tool nor a line in `api-scope.txt`. CI runs it after the tests; locally run `scripts/check-api.sh`.
+  A tool is only checked for what its tests exercise, so a test per enum branch that changes the URL
+  (`activate` / `deactivate`, one per vitals metric set) matters.
+- `api-scope.txt` accounts for every method without a tool by method id (`*` globs):
+  `[out of scope]`, `[not covered yet]` (the backlog; remove a line when a tool covers it) and
+  `[spec gaps]` (exact problem lines that are the spec's fault). Stale lines fail.
+- `api-drift.yml` runs weekly and on demand: it fetches the live documents and diffs the API surface
+  against the pinned ones with `scripts/api-drift.py` (methods, paths, parameters, request and
+  response schemas, deprecation). It opens or updates the `api-drift` issue only when a method the
+  tools use changed or was removed, or methods were added; a revision-only bump does nothing.
+- To move to the live documents: `scripts/update-discovery.sh`, then `scripts/check-api.sh`, give
+  every new method a tool or a line in `api-scope.txt` and adapt the tools whose methods changed.
 
 ## Disk hygiene
 

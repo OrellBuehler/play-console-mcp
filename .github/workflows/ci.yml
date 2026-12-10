@@ -22,6 +22,9 @@ jobs:
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --all-targets --locked -- -D warnings
       - run: cargo +stable test --locked
+        env:
+          PLAY_ENDPOINT_LOG: ${{ runner.temp }}/requests.log
+      - run: python3 scripts/api-contract.py --log "$RUNNER_TEMP/requests.log" --summary "$GITHUB_STEP_SUMMARY"
 
   build:
     uses: ./.github/workflows/build.yml
