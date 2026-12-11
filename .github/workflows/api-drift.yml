@@ -1,0 +1,80 @@
+name: API drift
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: api-drift
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: List the methods the tools use
+        env:
+          PLAY_ENDPOINT_LOG: ${{ runner.temp }}/requests.log
+        run: |
+          cargo +stable test --locked
+          python3 scripts/api-contract.py --log "$RUNNER_TEMP/requests.log" --out "$RUNNER_TEMP/endpoints.json"
+
+      - name: Fetch the live discovery documents
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/live"
+          scripts/update-discovery.sh "$RUNNER_TEMP/live"
+
+      - name: Compare
+        id: drift
+        run: |
+          python3 scripts/api-drift.py \
+            --pinned api/androidpublisher-v3.json --compare "$RUNNER_TEMP/live/androidpublisher-v3.json" \
+            --pinned api/playdeveloperreporting-v1beta1.json --compare "$RUNNER_TEMP/live/playdeveloperreporting-v1beta1.json" \
+            --used "$RUNNER_TEMP/endpoints.json" \
+            --out "$RUNNER_TEMP/drift.md" --github-output "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/drift.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the drift issue
+        if: steps.drift.outputs.surface_changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          PINNED="$(sed 's/ /:/' api/discovery.version | paste -sd' ')"
+          LIVE="$(sed 's/ /:/' "$RUNNER_TEMP/live/discovery.version" | paste -sd' ')"
+          gh label create api-drift --color D42D24 --description "Google Play API changed upstream" --force > /dev/null
+          {
+            echo "The tools are pinned to the discovery documents \`$PINNED\` (name:version revision); the live ones are \`$LIVE\`. The API surface changed: a method the tools use changed or was removed, or methods were added."
+            echo
+            echo "To move to the live documents: \`scripts/update-discovery.sh\`, then \`scripts/check-api.sh\`: give every new method a tool or a line in \`api-scope.txt\` and adapt the tools whose methods changed."
+            echo
+            cat "$RUNNER_TEMP/drift.md"
+            echo
+            echo "Last checked by $RUN_URL"
+          } > "$RUNNER_TEMP/issue.md"
+          if [ "$(wc -c < "$RUNNER_TEMP/issue.md")" -gt 60000 ]; then
+            head -c 60000 "$RUNNER_TEMP/issue.md" > "$RUNNER_TEMP/issue.cut"
+            printf '\n\n(cut, the full report is in the run summary: %s)\n' "$RUN_URL" >> "$RUNNER_TEMP/issue.cut"
+            mv "$RUNNER_TEMP/issue.cut" "$RUNNER_TEMP/issue.md"
+          fi
+          number="$(gh issue list --label api-drift --state open --json number -q '.[0].number')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --title "Google Play API drift" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            gh issue create --title "Google Play API drift" --label api-drift --body-file "$RUNNER_TEMP/issue.md"
+          fi

@@ -93,7 +93,18 @@ impl Env {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> Outcome {
-        self.registry.call(name, args.as_object().cloned()).await
+        let Some(log) = std::env::var_os("PLAY_ENDPOINT_LOG") else {
+            return self.registry.call(name, args.as_object().cloned()).await;
+        };
+        let before = self.requests().await.len();
+        let outcome = self.registry.call(name, args.as_object().cloned()).await;
+        let mut lines = String::new();
+        for r in &self.requests().await[before..] {
+            let query = r.url.query().unwrap_or("");
+            lines += &format!("{name}\t{}\t{}\t{query}\n", r.method, r.url.path());
+        }
+        append(&log, &lines);
+        outcome
     }
 
     pub async fn requests(&self) -> Vec<Request> {
@@ -118,6 +129,27 @@ impl Env {
             .query_pairs()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.into_owned())
+    }
+}
+
+fn append(log: &std::ffi::OsStr, lines: &str) {
+    use std::io::Write;
+    if let Some(dir) = std::path::Path::new(log).parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap()
+        .write_all(lines.as_bytes())
+        .unwrap();
+}
+
+pub fn log_tools(names: &[&str]) {
+    if let Some(log) = std::env::var_os("PLAY_ENDPOINT_LOG") {
+        let lines: String = names.iter().map(|n| format!("{n}\t\t\t\n")).collect();
+        append(&log, &lines);
     }
 }
 

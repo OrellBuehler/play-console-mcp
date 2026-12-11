@@ -272,6 +272,32 @@ async fn get_vitals_freshness_reads_the_three_default_metric_sets() {
 }
 
 #[tokio::test]
+async fn get_vitals_freshness_reads_every_metric_set() {
+    let e = default_env(register).await;
+    Mock::given(path_regex("MetricSet$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&e.server)
+        .await;
+    let sets = [
+        "crashRateMetricSet",
+        "anrRateMetricSet",
+        "errorCountMetricSet",
+        "slowStartRateMetricSet",
+        "slowRenderingRateMetricSet",
+        "excessiveWakeupRateMetricSet",
+        "stuckBackgroundWakelockRateMetricSet",
+        "lmkRateMetricSet",
+        "bitmapMemoryUsageMetricSet",
+        "anonRssAndSwapMemoryUsageMetricSet",
+    ];
+    let res = e
+        .call("get_vitals_freshness", json!({"metric_sets": sets}))
+        .await;
+    assert!(!res.is_error);
+    assert_eq!(e.requests().await.len(), sets.len());
+}
+
+#[tokio::test]
 async fn get_vitals_freshness_reports_per_metric_set_failures_instead_of_failing() {
     let e = default_env(register).await;
     Mock::given(path_regex("crashRateMetricSet$"))

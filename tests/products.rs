@@ -325,6 +325,31 @@ async fn update_one_time_product_offer_omits_allow_missing_when_not_given() {
 }
 
 #[tokio::test]
+async fn set_one_time_product_offer_state_activates_and_deactivates() {
+    let e = default_env(register).await;
+    e.script(vec![ok(json!({})), ok(json!({}))]).await;
+    for state in ["activate", "deactivate"] {
+        e.call(
+            "set_one_time_product_offer_state",
+            json!({
+                "product_id": "coins",
+                "purchase_option_id": "buy",
+                "offer_id": "sale",
+                "state": state,
+            }),
+        )
+        .await;
+    }
+    assert_eq!(
+        e.calls().await,
+        [
+            format!("POST {APP}/oneTimeProducts/coins/purchaseOptions/buy/offers/sale:activate"),
+            format!("POST {APP}/oneTimeProducts/coins/purchaseOptions/buy/offers/sale:deactivate"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn set_one_time_product_offer_state_posts_to_the_state_verb() {
     let e = default_env(register).await;
     e.script(vec![ok(json!({"offerId": "sale"}))]).await;

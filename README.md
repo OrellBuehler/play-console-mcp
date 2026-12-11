@@ -418,6 +418,9 @@ cargo clippy --all-targets -- -D warnings
 
 `target/` grows to several GB; run `cargo clean` when you are done.
 
+`scripts/check-api.sh` runs the tests and checks every request the tools make against the pinned
+Google discovery documents in `api/` (see "API coverage and drift" in `CLAUDE.md`).
+
 Smoke-test the built server against a real app:
 
 ```bash
@@ -428,7 +431,8 @@ npx @modelcontextprotocol/inspector target/release/play-console-mcp
 
 ## CI / Releasing
 
-CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`, builds the
+CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the API
+contract check, builds the
 five release targets, and checks that the npm package installs and answers an MCP `initialize`
 request. Publishing happens on GitHub release: the workflow builds all targets, publishes one npm
 package containing every binary via npm trusted publishing (OIDC, no tokens), and attaches the

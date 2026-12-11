@@ -84,3 +84,9 @@ async fn unknown_tools_and_invalid_arguments_are_reported_as_tool_errors() {
         "MCP error -32602: Input validation error: Invalid arguments for tool list_apps: Invalid input: expected number, received string at limit"
     );
 }
+
+#[tokio::test]
+async fn every_tool_is_listed_for_the_api_contract_check() {
+    let s = wiremock::MockServer::start().await;
+    log_tools(&registry_at(&s, true, true).names());
+}
