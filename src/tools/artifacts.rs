@@ -119,6 +119,22 @@ pub fn register(r: &mut Registry) {
         Ann::Destructive,
         upload_bundle,
     );
+
+    r.tool(
+        "upload_deobfuscation_file",
+        "Upload a deobfuscation file for an uploaded bundle or APK from a local file, so crashes and ANRs in Play Console and the vitals error tools show readable stack traces: a ProGuard/R8 mapping.txt ('proguard') or a zip of native debug symbols ('nativeCode'). The file attaches to one version code (use list_bundles or list_apks) and replaces the one of the same type already attached to it. The upload times out after 10 minutes. validate_only still uploads the whole file, then validates and discards the edit, so the file is not kept. Returns the deobfuscationFile with its symbolType.",
+        object(merge(
+            vec![
+                ("file_path", string().describe("Absolute path to the local file: the mapping.txt for 'proguard', a .zip of native debug symbols for 'nativeCode'")),
+                ("apk_version_code", string().describe("Version code of the uploaded bundle or APK the file belongs to, e.g. '415'. Get it from list_bundles or list_apks.")),
+                ("file_type", string_enum(&["proguard", "nativeCode"]).describe("'proguard' for a ProGuard/R8 mapping file, 'nativeCode' for native debug symbols")),
+                ("package_name", package_arg()),
+            ],
+            write_shape(),
+        )),
+        Ann::Destructive,
+        upload_deobfuscation_file,
+    );
 }
 
 async fn list_bundles(c: Ctx, a: Args) -> Result<Value> {
@@ -276,6 +292,41 @@ async fn upload_bundle(c: Ctx, a: Args) -> Result<Value> {
                 )
                 .await?;
             Ok(json!({"bundle": bundle, "track": updated}))
+        },
+        &edit_options(a),
+    )
+    .await?;
+    Ok(spread(
+        vec![
+            ("committed", json!(committed)),
+            ("validatedOnly", json!(!committed)),
+        ],
+        &result,
+    ))
+}
+
+async fn upload_deobfuscation_file(c: Ctx, a: Args) -> Result<Value> {
+    let pkg = c.package(&a)?;
+    let bytes = read_file(a.req("file_path")).await?;
+    let client = &c.client;
+    let a = &a;
+    let (result, committed) = with_edit(
+        client,
+        &pkg,
+        |base| async move {
+            client
+                .upload(
+                    &format!(
+                        "{base}/apks/{}/deobfuscationFiles/{}",
+                        enc(a.req("apk_version_code")),
+                        enc(a.req("file_type"))
+                    ),
+                    bytes,
+                    "application/octet-stream",
+                    Query::new(),
+                    Some(BUNDLE_UPLOAD_TIMEOUT_MS),
+                )
+                .await
         },
         &edit_options(a),
     )

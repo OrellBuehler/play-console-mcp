@@ -19,6 +19,7 @@ pub fn build_registry(ctx: Ctx) -> Registry {
     tools::subscriptions::register(&mut r);
     tools::products::register(&mut r);
     tools::purchases::register(&mut r);
+    tools::externaltransactions::register(&mut r);
     tools::users::register(&mut r);
     tools::vitals::register(&mut r);
     tools::apps::register(&mut r);

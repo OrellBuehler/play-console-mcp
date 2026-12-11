@@ -43,7 +43,9 @@ pub fn ctx_for(server: &MockServer, package: Option<&str>, writes: bool, destruc
     Ctx::new(CtxInner {
         client: GooglePlayClient::new(token.clone(), http.clone(), urls.publisher)
             .with_upload_base_url(urls.upload),
-        reporting: GooglePlayClient::new(token, http, urls.reporting),
+        reporting: GooglePlayClient::new(token.clone(), http.clone(), urls.reporting),
+        custom_app: GooglePlayClient::new(token, http, urls.custom_app)
+            .with_upload_base_url(urls.custom_app_upload),
         package: package.map(str::to_string),
         developer: None,
         allow_writes: writes,
@@ -73,7 +75,9 @@ pub fn names(register: fn(&mut Registry), writes: bool, destructive: bool) -> Ve
     let token = TokenProvider::fixed("tok");
     let ctx = Ctx::new(CtxInner {
         client: GooglePlayClient::new(token.clone(), http.clone(), urls.publisher),
-        reporting: GooglePlayClient::new(token, http, urls.reporting),
+        reporting: GooglePlayClient::new(token.clone(), http.clone(), urls.reporting),
+        custom_app: GooglePlayClient::new(token, http, urls.custom_app)
+            .with_upload_base_url(urls.custom_app_upload),
         package: Some("com.acme.app".into()),
         developer: None,
         allow_writes: writes,

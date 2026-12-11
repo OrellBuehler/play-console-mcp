@@ -13,6 +13,7 @@ GAPS = "spec gaps"
 DOCS = {
     "androidpublisher": "api/androidpublisher-v3.json",
     "playdeveloperreporting": "api/playdeveloperreporting-v1beta1.json",
+    "playcustomapp": "api/playcustomapp-v1.json",
 }
 
 

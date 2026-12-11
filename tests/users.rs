@@ -26,7 +26,9 @@ async fn with_developer() -> Env {
     let token = TokenProvider::fixed("tok");
     let ctx = Ctx::new(CtxInner {
         client: GooglePlayClient::new(token.clone(), http.clone(), urls.publisher),
-        reporting: GooglePlayClient::new(token, http, urls.reporting),
+        reporting: GooglePlayClient::new(token.clone(), http.clone(), urls.reporting),
+        custom_app: GooglePlayClient::new(token, http, urls.custom_app)
+            .with_upload_base_url(urls.custom_app_upload),
         package: Some("com.acme.app".into()),
         developer: Some("123".into()),
         allow_writes: true,

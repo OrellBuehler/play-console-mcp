@@ -43,6 +43,7 @@ jobs:
           python3 scripts/api-drift.py \
             --pinned api/androidpublisher-v3.json --compare "$RUNNER_TEMP/live/androidpublisher-v3.json" \
             --pinned api/playdeveloperreporting-v1beta1.json --compare "$RUNNER_TEMP/live/playdeveloperreporting-v1beta1.json" \
+            --pinned api/playcustomapp-v1.json --compare "$RUNNER_TEMP/live/playcustomapp-v1.json" \
             --used "$RUNNER_TEMP/endpoints.json" \
             --out "$RUNNER_TEMP/drift.md" --github-output "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/drift.md" >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod artifacts;
 pub mod datasafety;
+pub mod externaltransactions;
 pub mod listings;
 pub mod products;
 pub mod purchases;

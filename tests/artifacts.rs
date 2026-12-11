@@ -326,6 +326,7 @@ fn registers_upload_bundle_only_when_writes_and_destructive_tools_are_both_allow
     assert_eq!(names(register, true, false), writes);
     assert_eq!(names(register, false, true), read);
     writes.push("upload_bundle");
+    writes.push("upload_deobfuscation_file");
     assert_eq!(names(register, true, true), writes);
 }
 
@@ -356,4 +357,76 @@ async fn errors_when_no_package_name_is_available() {
     assert!(res.is_error);
     assert!(res.text.contains("No package name given"));
     assert!(e.requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn upload_deobfuscation_file_posts_the_file_to_the_version_code_and_commits() {
+    let (dir, path) = aab("mapping.txt", b"a -> b:");
+    let e = default_env(register).await;
+    e.script(vec![
+        ok(json!({"id": "d1"})),
+        ok(json!({"deobfuscationFile": {"symbolType": "proguard"}})),
+        ok(json!({})),
+    ])
+    .await;
+    let res = e
+        .call(
+            "upload_deobfuscation_file",
+            json!({"file_path": path, "apk_version_code": "415", "file_type": "proguard"}),
+        )
+        .await;
+    assert_eq!(
+        e.calls().await,
+        [
+            format!("POST {BASE}/edits"),
+            format!("POST {UPLOAD}/edits/d1/apks/415/deobfuscationFiles/proguard"),
+            format!("POST {BASE}/edits/d1:commit"),
+        ]
+    );
+    let requests = e.requests().await;
+    assert_eq!(e.query(1, "uploadType").await.as_deref(), Some("media"));
+    assert_eq!(requests[1].body, b"a -> b:");
+    assert_eq!(
+        requests[1].headers.get("content-type").unwrap(),
+        "application/octet-stream"
+    );
+    let payload = parsed(&res);
+    assert_eq!(payload["committed"], true);
+    assert_eq!(payload["deobfuscationFile"]["symbolType"], "proguard");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn upload_deobfuscation_file_uploads_native_symbols_and_validates_on_a_dry_run() {
+    let (dir, path) = aab("symbols.zip", &[9]);
+    let e = default_env(register).await;
+    e.script(vec![
+        ok(json!({"id": "d2"})),
+        ok(json!({"deobfuscationFile": {"symbolType": "nativeCode"}})),
+        ok(json!({})),
+        empty(),
+    ])
+    .await;
+    let res = e
+        .call(
+            "upload_deobfuscation_file",
+            json!({
+                "file_path": path,
+                "apk_version_code": "415",
+                "file_type": "nativeCode",
+                "validate_only": true,
+            }),
+        )
+        .await;
+    assert_eq!(
+        e.calls().await,
+        [
+            format!("POST {BASE}/edits"),
+            format!("POST {UPLOAD}/edits/d2/apks/415/deobfuscationFiles/nativeCode"),
+            format!("POST {BASE}/edits/d2:validate"),
+            format!("DELETE {BASE}/edits/d2"),
+        ]
+    );
+    assert_eq!(parsed(&res)["committed"], false);
+    std::fs::remove_dir_all(dir).unwrap();
 }

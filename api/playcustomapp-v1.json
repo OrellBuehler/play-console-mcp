@@ -1,0 +1,210 @@
+{
+  "id": "playcustomapp:v1",
+  "basePath": "",
+  "protocol": "rest",
+  "discoveryVersion": "v1",
+  "parameters": {
+    "oauth_token": {
+      "type": "string",
+      "description": "OAuth 2.0 token for the current user.",
+      "location": "query"
+    },
+    "$.xgafv": {
+      "type": "string",
+      "enum": [
+        "1",
+        "2"
+      ],
+      "enumDescriptions": [
+        "v1 error format",
+        "v2 error format"
+      ],
+      "location": "query",
+      "description": "V1 error format."
+    },
+    "upload_protocol": {
+      "description": "Upload protocol for media (e.g. \"raw\", \"multipart\").",
+      "location": "query",
+      "type": "string"
+    },
+    "uploadType": {
+      "location": "query",
+      "description": "Legacy upload protocol for media (e.g. \"media\", \"multipart\").",
+      "type": "string"
+    },
+    "callback": {
+      "description": "JSONP",
+      "type": "string",
+      "location": "query"
+    },
+    "access_token": {
+      "location": "query",
+      "type": "string",
+      "description": "OAuth access token."
+    },
+    "prettyPrint": {
+      "default": "true",
+      "type": "boolean",
+      "description": "Returns response with indentations and line breaks.",
+      "location": "query"
+    },
+    "quotaUser": {
+      "type": "string",
+      "description": "Available to use for quota purposes for server-side applications. Can be any arbitrary string assigned to a user, but should not exceed 40 characters.",
+      "location": "query"
+    },
+    "fields": {
+      "location": "query",
+      "description": "Selector specifying which fields to include in a partial response.",
+      "type": "string"
+    },
+    "alt": {
+      "description": "Data format for response.",
+      "default": "json",
+      "enum": [
+        "json",
+        "media",
+        "proto"
+      ],
+      "location": "query",
+      "type": "string",
+      "enumDescriptions": [
+        "Responses with Content-Type of application/json",
+        "Media download with context-dependent Content-Type",
+        "Responses with Content-Type of application/x-protobuf"
+      ]
+    },
+    "key": {
+      "type": "string",
+      "description": "API key. Your API key identifies your project and provides you with API access, quota, and reports. Required unless you provide an OAuth 2.0 token.",
+      "location": "query"
+    }
+  },
+  "ownerName": "Google",
+  "resources": {
+    "accounts": {
+      "resources": {
+        "customApps": {
+          "methods": {
+            "create": {
+              "supportsMediaUpload": true,
+              "httpMethod": "POST",
+              "parameters": {
+                "account": {
+                  "location": "path",
+                  "type": "string",
+                  "format": "int64",
+                  "description": "Developer account ID.",
+                  "required": true
+                }
+              },
+              "path": "playcustomapp/v1/accounts/{account}/customApps",
+              "response": {
+                "$ref": "CustomApp"
+              },
+              "scopes": [
+                "https://www.googleapis.com/auth/androidpublisher"
+              ],
+              "description": "Creates a new custom app.",
+              "flatPath": "playcustomapp/v1/accounts/{account}/customApps",
+              "request": {
+                "$ref": "CustomApp"
+              },
+              "id": "playcustomapp.accounts.customApps.create",
+              "parameterOrder": [
+                "account"
+              ],
+              "mediaUpload": {
+                "maxSize": "10737418240",
+                "protocols": {
+                  "simple": {
+                    "multipart": true,
+                    "path": "/upload/playcustomapp/v1/accounts/{account}/customApps"
+                  },
+                  "resumable": {
+                    "multipart": true,
+                    "path": "/resumable/upload/playcustomapp/v1/accounts/{account}/customApps"
+                  }
+                },
+                "accept": [
+                  "*/*"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "revision": "20261210",
+  "schemas": {
+    "CustomApp": {
+      "description": "This resource represents a custom app.",
+      "type": "object",
+      "id": "CustomApp",
+      "properties": {
+        "organizations": {
+          "items": {
+            "$ref": "Organization"
+          },
+          "description": "Organizations to which the custom app should be made available. If the request contains any organizations, then the app will be restricted to only these organizations. To support the organization linked to the developer account, the organization ID should be provided explicitly together with other organizations. If no organizations are provided, then the app is only available to the organization linked to the developer account.",
+          "type": "array"
+        },
+        "packageName": {
+          "readOnly": true,
+          "description": "Output only. Package name of the created Android app. Only present in the API response.",
+          "type": "string"
+        },
+        "languageCode": {
+          "type": "string",
+          "description": "Default listing language in BCP 47 format."
+        },
+        "title": {
+          "description": "Title for the Android app.",
+          "type": "string"
+        }
+      }
+    },
+    "Organization": {
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "description": "Required. ID of the organization.",
+          "type": "string"
+        },
+        "organizationName": {
+          "type": "string",
+          "description": "Optional. A human-readable name of the organization, to help recognize the organization."
+        }
+      },
+      "description": "Represents an organization that can access a custom app.",
+      "id": "Organization"
+    }
+  },
+  "ownerDomain": "google.com",
+  "auth": {
+    "oauth2": {
+      "scopes": {
+        "https://www.googleapis.com/auth/androidpublisher": {
+          "description": "View and manage your Google Play Developer account"
+        }
+      }
+    }
+  },
+  "rootUrl": "https://playcustomapp.googleapis.com/",
+  "batchPath": "batch",
+  "mtlsRootUrl": "https://playcustomapp.mtls.googleapis.com/",
+  "description": "API to create and publish custom Android apps",
+  "servicePath": "",
+  "icons": {
+    "x32": "http://www.google.com/images/icons/product/search-32.gif",
+    "x16": "http://www.google.com/images/icons/product/search-16.gif"
+  },
+  "documentationLink": "https://developers.google.com/android/work/play/custom-app-api/",
+  "kind": "discovery#restDescription",
+  "title": "Google Play Custom App Publishing API",
+  "baseUrl": "https://playcustomapp.googleapis.com/",
+  "fullyEncodeReservedExpansion": true,
+  "name": "playcustomapp",
+  "version": "v1"
+}

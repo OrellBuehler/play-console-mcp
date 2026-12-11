@@ -287,6 +287,14 @@ fn urls_default_to_google_and_can_be_pointed_at_a_mock_origin() {
         g.reporting,
         "https://playdeveloperreporting.googleapis.com/v1beta1"
     );
+    assert_eq!(
+        g.custom_app,
+        "https://playcustomapp.googleapis.com/playcustomapp/v1"
+    );
+    assert_eq!(
+        g.custom_app_upload,
+        "https://playcustomapp.googleapis.com/upload/playcustomapp/v1"
+    );
     assert_eq!(g.token, "https://oauth2.googleapis.com/token");
     let m = Urls::at_origin("http://127.0.0.1:9/");
     assert_eq!(m.publisher, "http://127.0.0.1:9/androidpublisher/v3");

@@ -151,6 +151,63 @@ pub fn register(r: &mut Registry) {
         Ann::Destructive,
         defer_subscription_purchase,
     );
+
+    r.tool(
+        "schedule_subscription_plan_transition",
+        "Schedule a plan transition for a subscription: the subscriber moves to a new plan at the first renewal on or after earliest_transition_effective_time. A 'definite' transition cannot be cancelled afterwards, a 'tentative' one can be (cancel_subscription_plan_transition). Read the current state and etag with get_subscription_purchase first. Returns planTransitionDetails of the subscription item with the target productId, basePlanId, offerId and the transitionInfo (transitionState, expectedTransitionTime).",
+        object(vec![
+            ("token", token_arg()),
+            ("product_id", string().describe("Subscription product (e.g. 'premium_plan') whose plan transition is scheduled")),
+            ("mode", string_enum(&["definite", "tentative"]).describe("'definite' makes the transition final, 'tentative' lets it be cancelled later")),
+            ("earliest_transition_effective_time", string().describe("Earliest time the transition may take effect, RFC 3339, e.g. '2026-12-31T00:00:00Z'. It happens at the first renewal on or after this time.")),
+            ("etag", string().optional().describe("etag from get_subscription_purchase. The call fails if the subscription changed since.")),
+            ("package_name", package_arg()),
+        ]),
+        Ann::Destructive,
+        schedule_subscription_plan_transition,
+    );
+
+    r.tool(
+        "cancel_subscription_plan_transition",
+        "Cancel a scheduled plan transition of a subscription so the subscriber stays on the current plan. Only tentative transitions can be cancelled. Check transitionInfo with get_subscription_purchase first.",
+        object(vec![
+            ("token", token_arg()),
+            ("product_id", string().describe("Subscription product (e.g. 'premium_plan') whose in-process plan transition is cancelled")),
+            ("etag", string().optional().describe("etag from get_subscription_purchase. The call fails if the subscription changed since.")),
+            ("package_name", package_arg()),
+        ]),
+        Ann::Destructive,
+        cancel_subscription_plan_transition,
+    );
+
+    r.tool(
+        "set_subscription_offer_targeting",
+        "Activate or deactivate the targeting of a discounted offer for one subscriber, identified by purchase token. 'activate' makes the offer available to this subscriber and 'deactivate' withdraws it again. Returns an empty response from Google, reported as done.",
+        object(vec![
+            ("token", token_arg()),
+            ("offer_id", string().describe("ID of the discounted offer to target, from list_subscription_offers")),
+            ("action", string_enum(&["activate", "deactivate"]).describe("'activate' targets the subscriber with the offer, 'deactivate' stops targeting them")),
+            ("package_name", package_arg()),
+        ]),
+        Ann::Destructive,
+        set_subscription_offer_targeting,
+    );
+
+    r.tool(
+        "review_order_refund",
+        "Answer a pending refund review (chargeback) of an order: tell Google Play whether to grant the refund and how much of the purchase the customer consumed. Use the pending_refund_token from the pending refund review notification. The answer feeds Google's refund decision and cannot be changed afterwards. Look the order up with get_orders first. Returns an empty response from Google, reported as done.",
+        object(vec![
+            ("order_id", string().describe("Order ID under review, e.g. 'GPA.3345-1234-5678-90123'. Check it with get_orders.")),
+            ("pending_refund_token", string().describe("The pending refund token from the pending refund review notification")),
+            ("refund_preference", string_enum(&["DECLINE", "APPROVE", "NEUTRAL"]).describe("Your preference on whether Google Play should grant the refund")),
+            ("sample_content_provided", boolean().describe("Whether you provided a free sample, trial or information about the functionality before the purchase")),
+            ("consumption_percentage_milliunits", int().min(0).max(100000).optional().describe("Share of the in-app purchase the customer consumed, in milliunits: 45200 is 45.2%. Can be omitted for paid apps.")),
+            ("consumption_usage_events", array(record()).max(1000).optional().describe("Events where the user consumed or used the item, each like {consumptionTime:'2026-12-01T10:00:00Z', ipAddress, obfuscatedAccountId, obfuscatedProfileId, consumptionItemDescription, location}. At most 1000.")),
+            ("package_name", package_arg()),
+        ]),
+        Ann::Destructive,
+        review_order_refund,
+    );
 }
 
 async fn get_orders(c: Ctx, a: Args) -> Result<Value> {
@@ -343,4 +400,109 @@ async fn defer_subscription_purchase(c: Ctx, a: Args) -> Result<Value> {
             Query::new(),
         )
         .await
+}
+
+async fn schedule_subscription_plan_transition(c: Ctx, a: Args) -> Result<Value> {
+    let pkg = c.package(&a)?;
+    let mut body = json!({
+        "productId": a.req("product_id"),
+        "earliestTransitionEffectiveTime": a.req("earliest_transition_effective_time"),
+    });
+    let key = if a.req("mode") == "definite" {
+        "definiteTransition"
+    } else {
+        "tentativeTransition"
+    };
+    body[key] = json!({});
+    if let Some(v) = a.get("etag") {
+        body["etag"] = v.clone();
+    }
+    c.client
+        .post(
+            &format!(
+                "{}:schedulePlanTransition",
+                subscription_v2_path(&pkg, a.req("token"))
+            ),
+            Some(&body),
+            Query::new(),
+        )
+        .await
+}
+
+async fn cancel_subscription_plan_transition(c: Ctx, a: Args) -> Result<Value> {
+    let pkg = c.package(&a)?;
+    let mut body = json!({"productId": a.req("product_id")});
+    if let Some(v) = a.get("etag") {
+        body["etag"] = v.clone();
+    }
+    c.client
+        .post(
+            &format!(
+                "{}:cancelPlanTransition",
+                subscription_v2_path(&pkg, a.req("token"))
+            ),
+            Some(&body),
+            Query::new(),
+        )
+        .await?;
+    Ok(
+        json!({"packageName": pkg, "productId": a.req("product_id"), "planTransitionCancelled": true}),
+    )
+}
+
+async fn set_subscription_offer_targeting(c: Ctx, a: Args) -> Result<Value> {
+    let pkg = c.package(&a)?;
+    let activate = a.req("action") == "activate";
+    c.client
+        .post(
+            &format!(
+                "{}:{}",
+                subscription_v2_path(&pkg, a.req("token")),
+                if activate {
+                    "activateOfferTargeting"
+                } else {
+                    "deactivateOfferTargeting"
+                }
+            ),
+            Some(&json!({"offerId": a.req("offer_id")})),
+            Query::new(),
+        )
+        .await?;
+    Ok(json!({
+        "packageName": pkg,
+        "offerId": a.req("offer_id"),
+        "targeting": if activate { "activated" } else { "deactivated" },
+    }))
+}
+
+async fn review_order_refund(c: Ctx, a: Args) -> Result<Value> {
+    let pkg = c.package(&a)?;
+    let mut body = json!({
+        "pendingRefundToken": a.req("pending_refund_token"),
+        "refundPreference": a.req("refund_preference"),
+        "sampleContentProvided": a.bool("sample_content_provided").unwrap_or(false),
+    });
+    if let Some(v) = a.get("consumption_percentage_milliunits") {
+        body["consumptionPercentageMilliunits"] = v.clone();
+    }
+    if let Some(v) = a.get("consumption_usage_events") {
+        body["consumptionUsageEvents"] = v.clone();
+    }
+    c.client
+        .post(
+            &format!(
+                "/applications/{}/orders/{}:reviewrefund",
+                enc(&pkg),
+                enc(a.req("order_id"))
+            ),
+            Some(&body),
+            Query::new(),
+        )
+        .await?;
+    Ok(json!({
+        "packageName": pkg,
+        "orderId": a.req("order_id"),
+        "refundPreference": a.req("refund_preference"),
+        "reviewed": true,
+    }))
 }
