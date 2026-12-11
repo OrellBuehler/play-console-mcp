@@ -14,19 +14,20 @@ Store reviews, uploading an app bundle and cutting a release from it, editing re
 from beta to production, steering a staged rollout, editing the store listing, rolling out an app
 recovery action, and checking crash, ANR, memory and battery vitals before and after a release. It
 also covers **monetization and account access**: the subscription and one-time product catalog with
-its prices and offers, order and purchase lookups, refunds and subscription cancellations, and the
+its prices and offers, order and purchase lookups, refunds and subscription cancellations, plan
+transitions, external (alternative billing) transactions, and the
 users and per-app permissions of the developer account.
 
-> **What it deliberately does not do:** no APK, deobfuscation file, expansion file or internal app
-> sharing uploads (app bundles only), no binary downloads (generated or system APKs), no calls that
-> only a billing backend makes (plan transitions, offer targeting, chargeback reviews, external
-> transaction reporting), no Cloud KMS app signing, and no Android device management (that is the
-> unrelated [Android Management API](https://developers.google.com/android/management)).
+> **What it deliberately does not do:** no APK, expansion file or internal app sharing uploads (app
+> bundles, deobfuscation files and custom app creation only), no binary downloads (generated or
+> system APKs), no Cloud KMS app signing, and no Android device management (that is the unrelated
+> [Android Management API](https://developers.google.com/android/management)).
 
 > **The server is read-only by default.** Write tools (review replies, release, rollout, tester,
-> listing and product catalog changes) are only registered when `GOOGLE_PLAY_ALLOW_WRITES` is set.
-> Deletes, bundle and image uploads, app recovery writes, the Data safety update, refunds and other
-> purchase changes, and user and permission changes additionally need
+> listing and product catalog changes, reporting an external transaction) are only registered when
+> `GOOGLE_PLAY_ALLOW_WRITES` is set. Deletes, bundle, deobfuscation file and image uploads, custom app
+> creation, app recovery writes, the Data safety update, refunds and other purchase changes, and user
+> and permission changes additionally need
 > `GOOGLE_PLAY_ALLOW_DESTRUCTIVE` — see [Configuration](#configuration) and [Security](#security).
 
 > **Breaking change in 0.4.0:** writes used to be registered unconditionally. If you rely on
@@ -89,13 +90,14 @@ whatever is latest, so a new release is only picked up when you choose to update
    - **Reply to reviews** (for `reply_to_review`)
    - **Release to testing tracks** and/or **Production releases** (for `upload_bundle`, `create_release`,
      `promote_release`, `update_rollout`, `halt_rollout`, `update_release_notes`, `create_track`,
-     `update_testers`, and the app recovery tools)
+     `update_testers`, `upload_deobfuscation_file` and the app recovery tools)
    - **Edit store listing, pricing & distribution** (for `update_listing`, `update_app_details` and
      the listing image tools)
    - **Manage policy declarations** (for `update_data_safety`)
    - **Manage store presence** (for the subscription and one-time product catalog writes)
    - **View financial data** (for `get_orders`, the purchase lookups and `list_voided_purchases`)
-     and **Manage orders and subscriptions** (for `refund_order` and the other purchase writes)
+     and **Manage orders and subscriptions** (for `refund_order`, the other purchase writes and the
+     external transaction tools)
    - **Admin (all permissions)** on the account (for `list_users` and the user and grant tools)
 6. Point `GOOGLE_SERVICE_ACCOUNT_KEY_PATH` at the downloaded JSON file.
 
@@ -115,7 +117,7 @@ Permission changes can take a few minutes to propagate. Until they do, calls fai
 | `GOOGLE_PLAY_PACKAGE_NAME`        | no       | Default app package name, so tools can omit `package_name`                                                                                                                                                      |
 | `GOOGLE_PLAY_DEVELOPER_ID`        | no       | Default developer account ID for the user and grant tools, so they can omit `developer_id`. It is the number in the Play Console URL: `play.google.com/console/developers/<id>`                                 |
 | `GOOGLE_PLAY_ALLOW_WRITES`        | no       | Set to `1`, `true` or `yes` to register the write tools. Off by default: the server is read-only                                                                                                                |
-| `GOOGLE_PLAY_ALLOW_DESTRUCTIVE`   | no       | Set to `1`, `true` or `yes` to also register the delete, bundle and image upload, recovery write, Data safety, purchase write and user management tools. Has no effect unless `GOOGLE_PLAY_ALLOW_WRITES` is set |
+| `GOOGLE_PLAY_ALLOW_DESTRUCTIVE`   | no       | Set to `1`, `true` or `yes` to also register the delete, bundle, deobfuscation file and image upload, custom app, recovery write, Data safety, purchase write and user management tools. Has no effect unless `GOOGLE_PLAY_ALLOW_WRITES` is set |
 
 ## Security
 
@@ -126,9 +128,10 @@ rollout" is a prompt injection attempt, so the server limits what such text can 
 - **Read-only by default.** Without `GOOGLE_PLAY_ALLOW_WRITES` no tool can change anything in the
   Play Console. Leave it unset for review triage and vitals analysis, and enable it only in the
   sessions where you actually release or reply.
-- **Destructive tools need both flags.** Deletes, bundle and image uploads, app recovery writes, the Data
-  safety update, everything that moves money or changes a customer's purchase (refunds, revokes,
-  cancellations, price migrations) and every user and permission change are only registered when
+- **Destructive tools need both flags.** Deletes, bundle, deobfuscation file and image uploads, custom
+  app creation, app recovery writes, the Data safety update, everything that moves money or changes a
+  customer's purchase (refunds, revokes, cancellations, plan transitions, price migrations) and every
+  user and permission change are only registered when
   `GOOGLE_PLAY_ALLOW_WRITES` and `GOOGLE_PLAY_ALLOW_DESTRUCTIVE` are both set.
 - **Tool annotations.** Every tool declares `readOnlyHint`, `destructiveHint`, `idempotentHint` and
   `openWorldHint`, so MCP clients can ask for confirmation before a write.
@@ -224,11 +227,13 @@ The **Opt-in** column of each table shows what a tool needs: `writes` means
 | `get_device_tier_config`    | Get one device tier config by id                                             |             |
 | `create_device_tier_config` | Create a device tier config (device groups, tiers, country sets)             | writes      |
 | `upload_bundle`             | Upload a local `.aab`, optionally releasing it on a track in the same edit   | destructive |
+| `upload_deobfuscation_file` | Upload a ProGuard mapping or native debug symbols for a version code         | destructive |
 
 `upload_bundle` reads the whole `.aab` into memory and sends it in one request with a 10 minute
 timeout. Without `track` it only uploads: pass the returned version code to `create_release`. With
 `track` it replaces that track's releases with a draft (or completed) release of the new bundle.
-APKs are read-only here.
+`upload_deobfuscation_file` works the same way for a ProGuard/R8 `mapping.txt` or a zip of native
+debug symbols, attached to one uploaded version code. APKs are read-only here.
 
 ### Listings
 
@@ -306,19 +311,33 @@ no dry run, which is why their writes need `GOOGLE_PLAY_ALLOW_DESTRUCTIVE` as we
 
 ### Orders and purchases
 
-| Tool                                | Description                                                             | Opt-in      |
-| ----------------------------------- | ----------------------------------------------------------------------- | ----------- |
-| `get_orders`                        | Look up orders by order ID, with line items, amounts and refund history |             |
-| `get_product_purchase`              | Status of a one-time product purchase by purchase token                 |             |
-| `get_subscription_purchase`         | Status of a subscription purchase by purchase token                     |             |
-| `list_voided_purchases`             | Purchases cancelled, refunded or charged back in the last 30 days       |             |
-| `refund_order`                      | Refund an order in full, optionally revoking the item                   | destructive |
-| `cancel_subscription_purchase`      | Stop a user's subscription from renewing                                | destructive |
-| `revoke_subscription_purchase`      | End a user's subscription now with a full or prorated refund            | destructive |
-| `defer_subscription_purchase`       | Push back a user's next renewal, with a dry-run option                  | destructive |
-| `acknowledge_product_purchase`      | Acknowledge a one-time product purchase                                 | destructive |
-| `consume_product_purchase`          | Consume a one-time product purchase so it can be bought again           | destructive |
-| `acknowledge_subscription_purchase` | Acknowledge a subscription purchase                                     | destructive |
+| Tool                                    | Description                                                             | Opt-in      |
+| --------------------------------------- | ----------------------------------------------------------------------- | ----------- |
+| `get_orders`                            | Look up orders by order ID, with line items, amounts and refund history |             |
+| `get_product_purchase`                  | Status of a one-time product purchase by purchase token                 |             |
+| `get_subscription_purchase`             | Status of a subscription purchase by purchase token                     |             |
+| `list_voided_purchases`                 | Purchases cancelled, refunded or charged back in the last 30 days       |             |
+| `refund_order`                          | Refund an order in full, optionally revoking the item                   | destructive |
+| `cancel_subscription_purchase`          | Stop a user's subscription from renewing                                | destructive |
+| `revoke_subscription_purchase`          | End a user's subscription now with a full or prorated refund            | destructive |
+| `defer_subscription_purchase`           | Push back a user's next renewal, with a dry-run option                  | destructive |
+| `schedule_subscription_plan_transition` | Move a subscriber to another plan at a renewal, definite or tentative   | destructive |
+| `cancel_subscription_plan_transition`   | Cancel a scheduled (tentative) plan transition                          | destructive |
+| `set_subscription_offer_targeting`      | Activate or deactivate a discounted offer for one subscriber            | destructive |
+| `review_order_refund`                   | Answer a pending refund review (chargeback) with your refund preference | destructive |
+| `acknowledge_product_purchase`          | Acknowledge a one-time product purchase                                 | destructive |
+| `consume_product_purchase`              | Consume a one-time product purchase so it can be bought again           | destructive |
+| `acknowledge_subscription_purchase`     | Acknowledge a subscription purchase                                     | destructive |
+
+### External transactions
+
+For alternative billing, user choice billing and external offers (for example in the EEA).
+
+| Tool                          | Description                                                    | Opt-in      |
+| ----------------------------- | -------------------------------------------------------------- | ----------- |
+| `get_external_transaction`    | Get a reported external transaction with its amounts and state |             |
+| `create_external_transaction` | Report an external transaction to Google Play                  | writes      |
+| `refund_external_transaction` | Report a full or partial refund of an external transaction     | destructive |
 
 ### Users and permissions
 
@@ -356,10 +375,11 @@ These work on the developer account, not on one app, and take `developer_id` (or
 
 ### Apps
 
-| Tool                         | Description                                                              |
-| ---------------------------- | ------------------------------------------------------------------------ |
-| `list_apps`                  | List the apps this service account can access, with their package names  |
-| `get_release_filter_options` | Tracks and serving releases with their version codes, for vitals filters |
+| Tool                         | Description                                                              | Opt-in      |
+| ---------------------------- | ------------------------------------------------------------------------ | ----------- |
+| `list_apps`                  | List the apps this service account can access, with their package names  |             |
+| `get_release_filter_options` | Tracks and serving releases with their version codes, for vitals filters |             |
+| `create_custom_app`          | Create a private custom app from a local APK or app bundle               | destructive |
 
 ## Notes & caveats
 
@@ -397,7 +417,11 @@ These work on the developer account, not on one app, and take `developer_id` (or
   purchase tokens — from a customer's receipt, your backend or `list_voided_purchases`. Sales and
   revenue reports are only available as Cloud Storage exports, not through any API.
 - **Refunds and revokes are final.** `refund_order` and `revoke_subscription_purchase` return money
-  to the customer and cannot be reversed.
+  to the customer and cannot be reversed. `refund_external_transaction` only reports the refund to
+  Google: the money goes back through your own payment provider.
+- **Custom apps cannot be deleted.** `create_custom_app` uploads the file in the same request and
+  claims its package name for good. It uses the separate Play Custom App Publishing API with the
+  same service account and the `androidpublisher` scope.
 - **Legacy in-app products** (`inappproducts`) are not exposed separately: Google serves managed
   products through the one-time products API.
 - **Vitals data lags.** Android vitals metrics are aggregated daily in `America/Los_Angeles` and are

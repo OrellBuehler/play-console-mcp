@@ -11,7 +11,7 @@ const READ: [&str; 4] = [
     "get_subscription_purchase",
     "list_voided_purchases",
 ];
-const DESTRUCTIVE: [&str; 7] = [
+const DESTRUCTIVE: [&str; 11] = [
     "refund_order",
     "acknowledge_product_purchase",
     "consume_product_purchase",
@@ -19,6 +19,10 @@ const DESTRUCTIVE: [&str; 7] = [
     "cancel_subscription_purchase",
     "revoke_subscription_purchase",
     "defer_subscription_purchase",
+    "schedule_subscription_plan_transition",
+    "cancel_subscription_plan_transition",
+    "set_subscription_offer_targeting",
+    "review_order_refund",
 ];
 
 #[tokio::test]
@@ -279,4 +283,172 @@ async fn a_missing_required_enum_reports_the_allowed_options() {
         .text
         .contains("Invalid option: expected one of \"full\"|\"prorated\" at refund"));
     assert!(e.requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn schedule_subscription_plan_transition_sends_the_chosen_transition_mode() {
+    let e = default_env(register).await;
+    e.script(vec![
+        ok(json!({"planTransitionDetails": {"productId": "pro", "basePlanId": "yearly"}})),
+        ok(json!({})),
+    ])
+    .await;
+    let res = e
+        .call(
+            "schedule_subscription_plan_transition",
+            json!({
+                "token": "t1",
+                "product_id": "premium",
+                "mode": "definite",
+                "earliest_transition_effective_time": "2026-12-31T00:00:00Z",
+                "etag": "e1",
+            }),
+        )
+        .await;
+    e.call(
+        "schedule_subscription_plan_transition",
+        json!({
+            "token": "t1",
+            "product_id": "premium",
+            "mode": "tentative",
+            "earliest_transition_effective_time": "2026-12-31T00:00:00Z",
+        }),
+    )
+    .await;
+    assert_eq!(
+        e.calls().await,
+        [
+            format!("POST {APP}/purchases/subscriptionsv2/tokens/t1:schedulePlanTransition"),
+            format!("POST {APP}/purchases/subscriptionsv2/tokens/t1:schedulePlanTransition"),
+        ]
+    );
+    assert_eq!(
+        e.body(0).await,
+        json!({
+            "productId": "premium",
+            "earliestTransitionEffectiveTime": "2026-12-31T00:00:00Z",
+            "definiteTransition": {},
+            "etag": "e1",
+        })
+    );
+    assert_eq!(
+        e.body(1).await,
+        json!({
+            "productId": "premium",
+            "earliestTransitionEffectiveTime": "2026-12-31T00:00:00Z",
+            "tentativeTransition": {},
+        })
+    );
+    assert_eq!(
+        parsed(&res)["planTransitionDetails"]["basePlanId"],
+        "yearly"
+    );
+}
+
+#[tokio::test]
+async fn cancel_subscription_plan_transition_sends_the_product_and_etag() {
+    let e = default_env(register).await;
+    e.script(vec![ok(json!({}))]).await;
+    let res = e
+        .call(
+            "cancel_subscription_plan_transition",
+            json!({"token": "t1", "product_id": "premium", "etag": "e1"}),
+        )
+        .await;
+    assert_eq!(
+        e.calls().await,
+        [format!(
+            "POST {APP}/purchases/subscriptionsv2/tokens/t1:cancelPlanTransition"
+        )]
+    );
+    assert_eq!(
+        e.body(0).await,
+        json!({"productId": "premium", "etag": "e1"})
+    );
+    assert_eq!(parsed(&res)["planTransitionCancelled"], true);
+}
+
+#[tokio::test]
+async fn set_subscription_offer_targeting_activates_and_deactivates() {
+    let e = default_env(register).await;
+    e.script(vec![ok(json!({})), ok(json!({}))]).await;
+    let on = e
+        .call(
+            "set_subscription_offer_targeting",
+            json!({"token": "t1", "offer_id": "winback", "action": "activate"}),
+        )
+        .await;
+    let off = e
+        .call(
+            "set_subscription_offer_targeting",
+            json!({"token": "t1", "offer_id": "winback", "action": "deactivate"}),
+        )
+        .await;
+    assert_eq!(
+        e.calls().await,
+        [
+            format!("POST {APP}/purchases/subscriptionsv2/tokens/t1:activateOfferTargeting"),
+            format!("POST {APP}/purchases/subscriptionsv2/tokens/t1:deactivateOfferTargeting"),
+        ]
+    );
+    assert_eq!(e.body(0).await, json!({"offerId": "winback"}));
+    assert_eq!(e.body(1).await, json!({"offerId": "winback"}));
+    assert_eq!(parsed(&on)["targeting"], "activated");
+    assert_eq!(parsed(&off)["targeting"], "deactivated");
+}
+
+#[tokio::test]
+async fn review_order_refund_sends_the_preference_and_consumption() {
+    let e = default_env(register).await;
+    e.script(vec![ok(json!({})), ok(json!({}))]).await;
+    let events = json!([{"consumptionTime": "2026-12-01T10:00:00Z", "ipAddress": "203.0.113.5"}]);
+    let res = e
+        .call(
+            "review_order_refund",
+            json!({
+                "order_id": "GPA.1",
+                "pending_refund_token": "prt",
+                "refund_preference": "DECLINE",
+                "sample_content_provided": true,
+                "consumption_percentage_milliunits": 45200,
+                "consumption_usage_events": events,
+            }),
+        )
+        .await;
+    e.call(
+        "review_order_refund",
+        json!({
+            "order_id": "GPA.2",
+            "pending_refund_token": "prt2",
+            "refund_preference": "NEUTRAL",
+            "sample_content_provided": false,
+        }),
+    )
+    .await;
+    assert_eq!(
+        e.calls().await,
+        [
+            format!("POST {APP}/orders/GPA.1:reviewrefund"),
+            format!("POST {APP}/orders/GPA.2:reviewrefund"),
+        ]
+    );
+    assert_eq!(
+        e.body(0).await,
+        json!({
+            "pendingRefundToken": "prt",
+            "refundPreference": "DECLINE",
+            "sampleContentProvided": true,
+            "consumptionPercentageMilliunits": 45200,
+            "consumptionUsageEvents": events,
+        })
+    );
+    assert_eq!(
+        e.body(1).await,
+        json!({
+            "pendingRefundToken": "prt2",
+            "refundPreference": "NEUTRAL",
+            "sampleContentProvided": false,
+        })
+    );
+    assert_eq!(parsed(&res)["reviewed"], true);
 }

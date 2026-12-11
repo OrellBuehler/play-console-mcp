@@ -9,6 +9,9 @@ pub const PUBLISHER_BASE_URL: &str = "https://androidpublisher.googleapis.com/an
 pub const PUBLISHER_UPLOAD_BASE_URL: &str =
     "https://androidpublisher.googleapis.com/upload/androidpublisher/v3";
 pub const REPORTING_BASE_URL: &str = "https://playdeveloperreporting.googleapis.com/v1beta1";
+pub const CUSTOM_APP_BASE_URL: &str = "https://playcustomapp.googleapis.com/playcustomapp/v1";
+pub const CUSTOM_APP_UPLOAD_BASE_URL: &str =
+    "https://playcustomapp.googleapis.com/upload/playcustomapp/v1";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
 #[derive(Clone, Debug)]
@@ -16,6 +19,8 @@ pub struct Urls {
     pub publisher: String,
     pub upload: String,
     pub reporting: String,
+    pub custom_app: String,
+    pub custom_app_upload: String,
     pub token: String,
 }
 
@@ -25,6 +30,8 @@ impl Urls {
             publisher: PUBLISHER_BASE_URL.into(),
             upload: PUBLISHER_UPLOAD_BASE_URL.into(),
             reporting: REPORTING_BASE_URL.into(),
+            custom_app: CUSTOM_APP_BASE_URL.into(),
+            custom_app_upload: CUSTOM_APP_UPLOAD_BASE_URL.into(),
             token: TOKEN_URL.into(),
         }
     }
@@ -35,6 +42,8 @@ impl Urls {
             publisher: format!("{o}/androidpublisher/v3"),
             upload: format!("{o}/upload/androidpublisher/v3"),
             reporting: format!("{o}/v1beta1"),
+            custom_app: format!("{o}/playcustomapp/v1"),
+            custom_app_upload: format!("{o}/upload/playcustomapp/v1"),
             token: format!("{o}/token"),
         }
     }
@@ -314,6 +323,51 @@ impl GooglePlayClient {
             .await?;
         Self::parse_maybe_empty(&text)
     }
+
+    pub async fn upload_with_metadata(
+        &self,
+        path: &str,
+        metadata: &Value,
+        bytes: Vec<u8>,
+        content_type: &str,
+        params: Query,
+        timeout_ms: Option<u64>,
+    ) -> Result<Value> {
+        let params = params.add("uploadType", "multipart");
+        let url = self.build_url(&format!("{}{}", self.upload_base_url, path), &params)?;
+        let mut n = 0u32;
+        let boundary = loop {
+            let candidate = format!("play-console-mcp-boundary-{n}");
+            if !contains(&bytes, candidate.as_bytes()) {
+                break candidate;
+            }
+            n += 1;
+        };
+        let meta = serde_json::to_vec(&crate::schema::normalize(metadata)).unwrap_or_default();
+        let mut body =
+            format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
+                .into_bytes();
+        body.extend_from_slice(&meta);
+        body.extend_from_slice(
+            format!("\r\n--{boundary}\r\nContent-Type: {content_type}\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(&bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let text = self
+            .request(
+                Method::POST,
+                url,
+                Some(body),
+                Some(&format!("multipart/related; boundary={boundary}")),
+                timeout_ms.unwrap_or(self.timeout_ms),
+            )
+            .await?;
+        Self::parse_maybe_empty(&text)
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 fn encode(body: Option<&Value>) -> (Option<Vec<u8>>, Option<&'static str>) {

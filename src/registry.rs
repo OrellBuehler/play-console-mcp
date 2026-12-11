@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub struct CtxInner {
     pub client: GooglePlayClient,
     pub reporting: GooglePlayClient,
+    pub custom_app: GooglePlayClient,
     pub package: Option<String>,
     pub developer: Option<String>,
     pub allow_writes: bool,

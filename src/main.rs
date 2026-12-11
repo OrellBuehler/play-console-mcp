@@ -29,7 +29,9 @@ async fn main() {
     let ctx = Ctx::new(CtxInner {
         client: GooglePlayClient::new(token.clone(), http.clone(), urls.publisher)
             .with_upload_base_url(urls.upload),
-        reporting: GooglePlayClient::new(token, http, urls.reporting),
+        reporting: GooglePlayClient::new(token.clone(), http.clone(), urls.reporting),
+        custom_app: GooglePlayClient::new(token, http, urls.custom_app)
+            .with_upload_base_url(urls.custom_app_upload),
         package: config.package_name,
         developer: config.developer_id,
         allow_writes: config.allow_writes,

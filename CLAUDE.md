@@ -5,11 +5,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A STDIO MCP server that exposes the **official Google Play Developer API** (`androidpublisher` v3)
-and the **Play Developer Reporting API** (v1beta1) as tools for AI agents, centered on **user
+the **Play Developer Reporting API** (v1beta1) and the **Play Custom App Publishing API** (v1, only
+`create_custom_app`) as tools for AI agents, centered on **user
 feedback** (read and reply to Play Store reviews) and **release management** (tracks, promotion,
 staged rollouts, app bundle upload), plus Android vitals (crash/ANR rates, error issues and reports),
-the monetization catalog (subscriptions, one-time products, offers), orders and purchases, and the
-developer account's users and per-app grants. A Rust crate (ported from TypeScript in 0.7.0) that
+the monetization catalog (subscriptions, one-time products, offers), orders and purchases, external
+(alternative billing) transactions, and the developer account's users and per-app grants. A Rust crate (ported from TypeScript in 0.7.0) that
 builds the binary `play-console-mcp`. It is distributed three ways: GitHub Release assets, `cargo
 install --git`, and the npm package `@orellbuehler/play-console-mcp`, which bundles the prebuilt
 binaries for five platforms behind a tiny Node launcher (`bin/play-console-mcp.js`). See `README.md`
@@ -43,7 +44,7 @@ Run fmt, clippy and test locally before committing.
 ## API coverage and drift
 
 - `api/` pins the Google discovery documents the tools are written against
-  (`androidpublisher-v3.json`, `playdeveloperreporting-v1beta1.json`); `api/discovery.version` lists
+  (`androidpublisher-v3.json`, `playdeveloperreporting-v1beta1.json`, `playcustomapp-v1.json`); `api/discovery.version` lists
   `<api> <version> <revision>` per document. Discovery documents have no release tags and their
   `revision` moves constantly, so the pin cannot be compared byte for byte with upstream:
   `scripts/api-contract.py` only checks that the version file matches the revisions inside the
@@ -72,8 +73,8 @@ temporary worktrees (`git worktree remove`).
 
 ## Architecture
 
-Request flow: `main.rs` reads `Config::from_env()`, builds two `GooglePlayClient`s (publisher and
-reporting) sharing one `TokenProvider` into a `Ctx`, builds the registry with
+Request flow: `main.rs` reads `Config::from_env()`, builds three `GooglePlayClient`s (publisher,
+reporting and custom app) sharing one `TokenProvider` into a `Ctx`, builds the registry with
 `server.rs:build_registry`, wraps it in `PlayServer` and serves it over stdio with `rmcp`.
 
 - **`src/main.rs`** — entry point. Prints config warnings to stderr and exits 1 on a config error.
@@ -84,13 +85,15 @@ reporting) sharing one `TokenProvider` into a `Ctx`, builds the registry with
   flag is set without the writes flag, since it then has no effect.
 - **`src/play/auth.rs`** — `TokenProvider`: signs an RS256 service-account JWT with `ring` and
   exchanges it at the Google token endpoint for an access token, cached until expiry. The JWT
-  carries **both** scopes (`SCOPES`), so one provider serves both clients. `TokenProvider::fixed`
+  carries **both** scopes (`SCOPES`), so one provider serves all clients (the Custom App Publishing
+  API needs the `androidpublisher` scope). `TokenProvider::fixed`
   is the test double.
 - **`src/play/client.rs`** — `GooglePlayClient`, a thin `reqwest` wrapper (rustls with the `ring`
   provider). `Urls` holds the base URLs (`Urls::google()`; `Urls::at_origin` points all of them at
   one origin, used by tests). `get`/`post`/`put`/`patch`/`del`; `Query` builds query params and skips
   unset values; `upload` posts raw bytes to the separate upload base URL and takes a per-call
-  timeout (default is 30 s). Non-2xx responses become errors carrying the response body.
+  timeout (default is 30 s); `upload_with_metadata` sends a JSON resource plus the file as
+  `multipart/related` (used by `create_custom_app`). Non-2xx responses become errors carrying the response body.
 - **`src/play/edits.rs`** — the Play **edits workflow**, which every release write goes through:
   `read_with_edit` (insert edit → read → always delete) and `with_edit` (insert → mutate →
   `:validate` + delete for a dry run, or `:commit`; delete the edit on failure).
@@ -100,7 +103,7 @@ reporting) sharing one `TokenProvider` into a `Ctx`, builds the registry with
 - **`src/play/fs.rs`** — `read_file`/`read_text` for the tools that upload local files.
 - **`src/registry.rs`** — `Registry::tool(name, description, schema, Ann, handler)` collects tools;
   `Registry::call` validates arguments against the schema, runs the handler and returns an
-  `Outcome { text, is_error }`. `Ctx` (shared state: both clients, default package and developer,
+  `Outcome { text, is_error }`. `Ctx` (shared state: the three clients, default package and developer,
   the two gate flags) and `Args` (typed accessors over the validated argument map) are handed to
   every handler. `Ann` is the annotation preset: `ReadOnly`, `Additive`, `Destructive`.
 - **`src/schema.rs`** — the schema DSL: `string()`, `int()`, `number()`, `boolean()`,
@@ -113,7 +116,8 @@ reporting) sharing one `TokenProvider` into a `Ctx`, builds the registry with
   `env!("CARGO_PKG_VERSION")`.
 - **`src/tools/*.rs`** — one module per area, each exporting `register(&mut Registry)`: `reviews`,
   `releases`, `listings`, `artifacts`, `recovery`, `datasafety`, `subscriptions`, `products`,
-  `purchases`, `users` (all on the publisher client), `vitals` and `apps` (on the reporting client).
+  `purchases`, `externaltransactions`, `users` (all on the publisher client), `vitals` and `apps` (on
+  the reporting client; `apps` also holds `create_custom_app` on the custom app client).
 - **`src/tools/shared.rs`** — schema pieces and helpers reused across modules: `package_arg`,
   `write_shape` (`validate_only`, `changes_not_sent_for_review`, `changes_in_review_behavior`) with
   `edit_options`, `release_notes_schema`, `page_shape`, `regions_version_arg`, `update_mask_arg`,
@@ -165,26 +169,27 @@ reporting) sharing one `TokenProvider` into a `Ctx`, builds the registry with
 - **Scope of writes:** review replies, release/track/tester management, store listing and metadata
   edits (including listing images), app bundle (AAB) upload, device tier config creation, app
   recovery actions, the Data safety declaration, the subscription and one-time product catalog,
-  order refunds and purchase changes, and users and grants. Do **not** add
-  APK/deobfuscation/expansion file upload, internal app sharing, binary downloads (generated or
-  system APKs), the legacy `inappproducts` API, batch variants of calls that already have a
-  single-item tool, billing-backend calls (plan transitions, offer targeting, `orders.reviewrefund`,
-  external transactions), or Cloud KMS app signing. Every write tool that goes through the edits
+  order refunds and purchase changes, and users and grants. Also covered: deobfuscation file upload, subscription plan
+  transitions and offer targeting, `orders.reviewrefund`, external transactions and custom app
+  creation. Do **not** add APK/expansion file upload, internal app sharing, binary downloads
+  (generated or system APKs), the legacy `inappproducts` API, batch variants of calls that already
+  have a single-item tool, or Cloud KMS app signing. Every write tool that goes through the edits
   workflow must keep supporting `validate_only`.
 - **Writes are opt-in, and the server is read-only by default.** Write tools are only registered
   when `r.ctx.allow_writes` is true (`GOOGLE_PLAY_ALLOW_WRITES`), because they sit next to untrusted
   review text. Implemented as an early `if !r.ctx.allow_writes { return; }` in `register`, with the
   read tools above it and every write tool below it, so the gating is one obvious line rather than a
   per-tool condition.
-- **Destructive tools need a second opt-in.** Deletes, bundle and listing image uploads, app
-  recovery writes, the Data safety update, every purchase and order write (refund, revoke, cancel,
-  defer, acknowledge, consume), `migrate_base_plan_prices` and every user and grant write are only
+- **Destructive tools need a second opt-in.** Deletes, bundle, deobfuscation file and listing
+  image uploads, custom app creation, app recovery writes, the Data safety update, every purchase and
+  order write (refund, revoke, cancel, defer, acknowledge, consume, plan transitions, offer targeting,
+  refund review), `refund_external_transaction`, `migrate_base_plan_prices` and every user and grant write are only
   registered when `allow_destructive` is true (`GOOGLE_PLAY_ALLOW_DESTRUCTIVE`) as well, via a
   second early `if !r.ctx.allow_destructive { return; }` below the writes gate (modules whose writes
   are all destructive combine both flags in one condition). The destructive flag does not imply the
   writes flag: on its own it registers nothing. Any new delete, binary upload, or irreversible
   non-edits-workflow write goes below that second line. Catalog creates, updates and state changes
-  (activate/deactivate) sit under the writes gate only.
+  (activate/deactivate) and `create_external_transaction` sit under the writes gate only.
 - **Secrets:** the repo is public. Never log the service account key or access tokens; only read
   them from env. Tests use the committed throwaway key `tests/fixtures/test-only-rsa-private-key.pem`
   (not a real credential).

@@ -13,6 +13,7 @@ fetch() {
 {
 	fetch androidpublisher v3 androidpublisher-v3
 	fetch playdeveloperreporting v1beta1 playdeveloperreporting-v1beta1
+	fetch playcustomapp v1 playcustomapp-v1
 } > "$OUT/discovery.version"
 
 cat "$OUT/discovery.version"
