@@ -458,19 +458,15 @@ npx @modelcontextprotocol/inspector target/release/play-console-mcp
 CI runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the API
 contract check, builds the
 five release targets, and checks that the npm package installs and answers an MCP `initialize`
-request. Publishing happens on GitHub release: the workflow builds all targets, publishes one npm
-package containing every binary via npm trusted publishing (OIDC, no tokens), and attaches the
-binaries and a `SHA256SUMS` file to the release. `Cargo.toml` and `package.json` must carry the same
-version; CI fails otherwise.
+request.
 
-```bash
-# set the version in Cargo.toml, then:
-npm version <version> --no-git-tag-version
-cargo check
-git commit -am "release <version>"
-git push
-gh release create "v<version>" --generate-notes
-```
+Run Actions > Publish > Run workflow with the version (or `gh workflow run publish.yml -f version=X.Y.Z`).
+It builds all targets, publishes one npm package containing every binary via npm trusted publishing
+(OIDC, no tokens; retried on Sigstore flakes), creates the tag and GitHub release with the binaries and
+a `SHA256SUMS` file, and smoke-tests the published package on Linux, macOS and Windows; `dry_run`
+stops before publishing. Drafting a release in the GitHub UI also publishes. The version committed in
+`Cargo.toml` and `package.json` is a `0.0.0` placeholder, stamped at build time by
+`scripts/set-version.sh`.
 
 ## License
 
