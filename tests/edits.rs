@@ -63,6 +63,7 @@ async fn with_edit_commits_with_review_options_in_order() {
         requests[1].url.query(),
         Some("changesNotSentForReview=true&changesInReviewBehavior=ERROR_IF_IN_REVIEW")
     );
+    assert_eq!(requests[1].headers.get("content-length").unwrap(), "0");
     assert_eq!(e.body(0).await, json!({}));
 }
 

@@ -203,15 +203,17 @@ impl GooglePlayClient {
         let mut req = self
             .http
             .client()
-            .request(method, &url)
+            .request(method.clone(), &url)
             .timeout(Duration::from_millis(timeout_ms))
             .header("Authorization", format!("Bearer {token}"))
             .header("Accept", "application/json");
         if let Some(ct) = content_type {
             req = req.header("Content-Type", ct);
         }
-        if let Some(b) = body {
-            req = req.body(b);
+        match body {
+            Some(b) => req = req.body(b),
+            None if method == Method::POST => req = req.header(reqwest::header::CONTENT_LENGTH, 0),
+            None => {}
         }
         let timed_out = || {
             Error::new(format!(

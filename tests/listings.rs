@@ -183,6 +183,10 @@ async fn update_listing_validate_only_validates_and_discards_instead_of_committi
         .await;
     let calls = e.calls().await;
     assert_eq!(calls[2], format!("POST {BASE}/edits/l4:validate"));
+    assert_eq!(
+        e.requests().await[2].headers.get("content-length").unwrap(),
+        "0"
+    );
     assert_eq!(calls[3], format!("DELETE {BASE}/edits/l4"));
     assert!(!calls.contains(&format!("POST {BASE}/edits/l4:commit")));
     let payload = parsed(&res);

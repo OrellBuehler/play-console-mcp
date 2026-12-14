@@ -105,6 +105,7 @@ async fn post_sends_a_json_body_with_a_content_type_and_supports_query_params() 
     assert_eq!(reqs[0].method.as_str(), "POST");
     assert!(reqs[0].body.is_empty());
     assert!(reqs[0].headers.get("content-type").is_none());
+    assert_eq!(reqs[0].headers.get("content-length").unwrap(), "0");
     assert_eq!(reqs[1].body, br#"{"a":1}"#);
     assert_eq!(
         reqs[1].headers.get("content-type").unwrap(),
