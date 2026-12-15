@@ -34,24 +34,92 @@ users and per-app permissions of the developer account.
 > `reply_to_review`, the release tools or the listing updates, add `GOOGLE_PLAY_ALLOW_WRITES=true` to
 > your MCP config. `GOOGLE_PLAY_ALLOW_DESTRUCTIVE` on its own no longer registers anything.
 
+## Why Rust
+
+The server is written in Rust (ported from TypeScript in 0.7.0). Compared with the Node.js version
+it replaced, the binary needs less memory and has less overhead: there is no JavaScript runtime to
+start and no `node_modules` to install. This matters because every MCP client session starts its
+own copy of the server, so the cost of one process is paid once per open session.
+
+Measured with the last Node release (0.6.1) and the Rust server (0.8.1):
+
+|                                        | Node 0.6.1      | Rust               |
+| -------------------------------------- | --------------- | ------------------ |
+| Start until the answer to `initialize` | 277 ms          | 3 ms               |
+| Resident memory after `tools/list`     | 75 MB           | 5 MB               |
+| Size on disk                           | 29 MB installed | 3.4 MB, one binary |
+
+One machine (Ryzen 7 5800X3D, Linux x64, Node 22.17), median of 5 runs, December 2026. Start time
+runs from process start to the answer to the MCP `initialize` request; memory is the resident set
+size (RSS) after `tools/list`. Both versions were started directly, without `npx`. These figures
+measure startup and memory, not the speed of tool calls. The memory figures are for a freshly
+started server.
+
+These savings apply when the MCP client runs the binary itself, as it does with `cargo install` or a
+prebuilt download. `npx` keeps an npm process and a small Node launcher running next to the server
+for the whole session, and it takes longer to start. Measured with the sibling package
+[homeassistant-mcp](https://github.com/OrellBuehler/homeassistant-mcp), which uses the same
+launcher, that came to about 175 MB resident in total (npm about 125 MB, the launcher about 45 MB,
+the server about 4 MB) and 1 to 2 seconds to start. That was not measured for play-console-mcp
+itself. So `npx` is the convenient option and the binary is the lean one.
+
 ## Install
 
-The server is a single native binary. Pick one of three ways to get it.
+There are three ways to run the same server. `npx` is the quickest to set up and needs only Node. A
+cargo-installed or downloaded binary is the lean one (see [Why Rust](#why-rust)).
 
-**npx** (needs Node 18 or newer; the npm package bundles the binaries for Linux x64 and arm64 (static
-musl), macOS x64 and arm64, and Windows x64):
+Every variant registers the read-only tools. Add `-e GOOGLE_PLAY_ALLOW_WRITES=true` to also
+register the write tools.
+
+### npx
+
+Needs Node 18 or newer and no Rust toolchain. The npm package
+[`@orellbuehler/play-console-mcp`](https://www.npmjs.com/package/@orellbuehler/play-console-mcp)
+bundles the binaries for Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64.
 
 ```bash
 claude mcp add play-console \
   -e GOOGLE_SERVICE_ACCOUNT_KEY_PATH=/path/to/service-account.json \
   -e GOOGLE_PLAY_PACKAGE_NAME=com.example.app \
-  -- npx -y @orellbuehler/play-console-mcp@0.7.0
+  -- npx -y @orellbuehler/play-console-mcp@0.8.1
 ```
 
 The `-e` flags must come **before** the `--` separator; anything after `--` is passed to the server
 process instead of being read as configuration.
 
-**Prebuilt binary:** download `play-console-mcp-<platform>-<arch>` (`.exe` on Windows) from the
+`-y` skips npx's confirmation prompt. The version is pinned on purpose: this server can change
+your Play Console, so a new release should only run when you choose it (see
+[Security](#security)). Change the number to update, or use `@latest` to always run the newest
+release. For `cargo install`, `--tag vX.Y.Z` pins a release; a downloaded binary stays at the
+version you downloaded.
+
+### cargo install
+
+Needs Rust 1.85 or newer.
+The package is not on crates.io, so install it from git:
+
+```bash
+cargo install --git https://github.com/OrellBuehler/play-console-mcp
+```
+
+This builds the server and puts `play-console-mcp` in `~/.cargo/bin`. Without `--tag` it installs the
+current `main`; add `--tag vX.Y.Z` to install a release instead. To update, run the command again,
+adding `--force` if cargo says the package is already installed. A build from git reports version
+0.0.0, because the real version is stamped only into release builds.
+
+MCP clients may not have `~/.cargo/bin` on their `PATH`, so register the binary by its absolute
+path (your shell expands `$HOME`):
+
+```bash
+claude mcp add play-console \
+  -e GOOGLE_SERVICE_ACCOUNT_KEY_PATH=/path/to/service-account.json \
+  -e GOOGLE_PLAY_PACKAGE_NAME=com.example.app \
+  -- "$HOME/.cargo/bin/play-console-mcp"
+```
+
+### Prebuilt binary
+
+Download `play-console-mcp-<platform>-<arch>` (`.exe` on Windows) from the
 [GitHub Releases](https://github.com/OrellBuehler/play-console-mcp/releases) page, check it against
 `SHA256SUMS`, make it executable (`chmod +x`) and register the path:
 
@@ -62,17 +130,7 @@ claude mcp add play-console \
   -- /path/to/play-console-mcp
 ```
 
-**From source** (needs Rust 1.85 or newer):
-
-```bash
-cargo install --git https://github.com/OrellBuehler/play-console-mcp
-```
-
-This puts `play-console-mcp` in `~/.cargo/bin`.
-
-Every variant registers the read-only tools. Add `-e GOOGLE_PLAY_ALLOW_WRITES=true` to also register
-the write tools. Pin the version (`@0.7.0` above, or a specific release download) instead of running
-whatever is latest, so a new release is only picked up when you choose to update.
+To update, download the new release.
 
 ## Getting a service account key
 
@@ -141,8 +199,9 @@ rollout" is a prompt injection attempt, so the server limits what such text can 
   for write tools.
 - **Scope the service account.** Grant it only the Play Console permissions for the tools you use;
   a key with **View app information** only cannot write whatever the flags say.
-- **Pin the version** in your MCP config (`@orellbuehler/play-console-mcp@0.7.0`) or use a
-  specific binary release instead of running whatever is latest on every start.
+- **Pin the version** in your MCP config (`@orellbuehler/play-console-mcp@X.Y.Z`, or `--tag vX.Y.Z`
+  with `cargo install`) or use a specific binary release, instead of running whatever is latest on
+  every start. See [Install](#install).
 
 ## Usage with Claude Code
 
@@ -160,9 +219,10 @@ rollout" is a prompt injection attempt, so the server limits what such text can 
 }
 ```
 
-Pointing `command` straight at the binary avoids the Node launcher process that `npx` keeps running
-next to it. To use npm instead, set `"command": "npx"` and
-`"args": ["-y", "@orellbuehler/play-console-mcp@0.7.0"]`.
+`command` is the absolute path of the binary, from `cargo install` (write out
+`~/.cargo/bin/play-console-mcp` in full) or from a download. Running it directly avoids the Node
+launcher process that `npx` keeps running next to the server (see [Why Rust](#why-rust)). To use npx
+instead, set `"command": "npx"` and `"args": ["-y", "@orellbuehler/play-console-mcp@0.8.1"]`.
 
 This is the read-only setup. To register the write tools, add `"GOOGLE_PLAY_ALLOW_WRITES": "true"`
 to `env`, and `"GOOGLE_PLAY_ALLOW_DESTRUCTIVE": "true"` on top of it for deletes, bundle and image uploads,
