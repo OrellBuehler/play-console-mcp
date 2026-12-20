@@ -53,19 +53,24 @@ async fn query_crash_rate_posts_a_timeline_spec_with_default_metrics() {
 }
 
 #[tokio::test]
-async fn uses_utc_for_hourly_aggregation_and_passes_dimensions_filter_and_limit() {
+async fn uses_utc_for_hourly_aggregation_and_passes_dimensions_filter_limit_pagination_and_cohort()
+{
     let e = default_env(register).await;
-    e.script(vec![ok(json!({"rows": []}))]).await;
-    e.call(
-        "query_crash_rate",
-        range(json!({
-            "aggregation_period": "HOURLY",
-            "dimensions": ["versionCode"],
-            "filter": "versionCode = 415",
-            "limit": 200,
-        })),
-    )
-    .await;
+    e.script(vec![ok(json!({"rows": [], "nextPageToken": "p2"}))])
+        .await;
+    let res = e
+        .call(
+            "query_crash_rate",
+            range(json!({
+                "aggregation_period": "HOURLY",
+                "dimensions": ["versionCode", "osBuild"],
+                "filter": "versionCode = 415",
+                "limit": 2000,
+                "page_token": "tok-1",
+                "user_cohort": "OS_BETA",
+            })),
+        )
+        .await;
 
     let body = e.body(0).await;
     assert_eq!(body["timelineSpec"]["aggregationPeriod"], "HOURLY");
@@ -73,9 +78,31 @@ async fn uses_utc_for_hourly_aggregation_and_passes_dimensions_filter_and_limit(
         body["timelineSpec"]["startTime"]["timeZone"],
         json!({"id": "UTC"})
     );
-    assert_eq!(body["dimensions"], json!(["versionCode"]));
+    assert_eq!(body["dimensions"], json!(["versionCode", "osBuild"]));
     assert_eq!(body["filter"], "versionCode = 415");
-    assert_eq!(body["pageSize"], 200);
+    assert_eq!(body["pageSize"], 2000);
+    assert_eq!(body["pageToken"], "tok-1");
+    assert_eq!(body["userCohort"], "OS_BETA");
+    assert_eq!(parsed(&res)["nextPageToken"], "p2");
+}
+
+#[tokio::test]
+async fn query_error_counts_does_not_expose_user_cohort() {
+    let e = default_env(register).await;
+    let crash_props = &e
+        .registry
+        .entry("query_crash_rate")
+        .unwrap()
+        .schema
+        .input_schema()["properties"];
+    let count_props = &e
+        .registry
+        .entry("query_error_counts")
+        .unwrap()
+        .schema
+        .input_schema()["properties"];
+    assert!(crash_props.get("user_cohort").is_some());
+    assert!(count_props.get("user_cohort").is_none());
 }
 
 #[tokio::test]
@@ -331,15 +358,20 @@ async fn get_vitals_freshness_reports_per_metric_set_failures_instead_of_failing
 #[tokio::test]
 async fn search_error_issues_flattens_the_interval_into_query_params() {
     let e = default_env(register).await;
-    e.script(vec![ok(json!({"errorIssues": [{"name": "i1"}]}))])
+    e.script(vec![ok(json!({
+        "errorIssues": [{"name": "apps/com.acme.app/errorIssues/1234", "annotations": [{"category": "Insight", "title": "t", "body": "b"}]}],
+        "nextPageToken": "next-issue",
+    }))])
         .await;
     let res = e
         .call(
             "search_error_issues",
             range(json!({
-                "filter": "errorReportType = CRASH",
+                "filter": "errorIssueType = CRASH",
                 "order_by": "errorReportCount desc",
                 "limit": 10,
+                "page_token": "tok-issues",
+                "sample_error_report_limit": 1,
             })),
         )
         .await;
@@ -353,13 +385,17 @@ async fn search_error_issues_flattens_the_interval_into_query_params() {
         ("interval.startTime.month", "8"),
         ("interval.startTime.day", "1"),
         ("interval.endTime.day", "13"),
-        ("filter", "errorReportType = CRASH"),
+        ("filter", "errorIssueType = CRASH"),
         ("orderBy", "errorReportCount desc"),
         ("pageSize", "10"),
+        ("pageToken", "tok-issues"),
+        ("sampleErrorReportLimit", "1"),
     ] {
         assert_eq!(e.query(0, key).await.as_deref(), Some(value), "{key}");
     }
-    assert_eq!(parsed(&res)["count"], 1);
+    let payload = parsed(&res);
+    assert_eq!(payload["count"], 1);
+    assert_eq!(payload["nextPageToken"], "next-issue");
 }
 
 #[tokio::test]
@@ -399,22 +435,39 @@ async fn search_endpoints_send_utc_while_metric_endpoints_send_los_angeles() {
 }
 
 #[tokio::test]
-async fn search_error_reports_searches_individual_reports() {
+async fn search_error_reports_searches_individual_reports_with_pagination() {
     let e = default_env(register).await;
-    e.script(vec![ok(json!({"errorReports": []}))]).await;
-    e.call(
-        "search_error_reports",
-        range(json!({"filter": "issue = 'apps/com.acme.app/errorIssues/abc'"})),
-    )
+    e.script(vec![ok(
+        json!({"errorReports": [], "nextPageToken": "next-rep"}),
+    )])
     .await;
+    let res = e
+        .call(
+            "search_error_reports",
+            range(json!({
+                "filter": "errorIssueId = 1234",
+                "limit": 100,
+                "page_token": "tok-rep",
+            })),
+        )
+        .await;
     assert_eq!(
         e.requests().await[0].url.path(),
         "/v1beta1/apps/com.acme.app/errorReports:search"
     );
     assert_eq!(
         e.query(0, "filter").await.as_deref(),
-        Some("issue = 'apps/com.acme.app/errorIssues/abc'")
+        Some("errorIssueId = 1234")
     );
+    assert_eq!(e.query(0, "pageSize").await.as_deref(), Some("100"));
+    assert_eq!(e.query(0, "pageToken").await.as_deref(), Some("tok-rep"));
+    assert_eq!(parsed(&res)["nextPageToken"], "next-rep");
+
+    let too_large = e
+        .call("search_error_reports", range(json!({"limit": 101})))
+        .await;
+    assert!(too_large.is_error);
+    assert!(too_large.text.contains("<=100"));
 }
 
 #[tokio::test]
