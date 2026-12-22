@@ -1,7 +1,7 @@
 use crate::prelude::*;
 use futures_util::future::join_all;
 
-const DIMENSIONS: [&str; 24] = [
+const DIMENSIONS: [&str; 25] = [
     "apiLevel",
     "versionCode",
     "countryCode",
@@ -26,6 +26,7 @@ const DIMENSIONS: [&str; 24] = [
     "startType",
     "processName",
     "appState",
+    "osBuild",
 ];
 
 const METRIC_SETS: [&str; 10] = [
@@ -94,7 +95,9 @@ fn metric_shape() -> Fields {
         ),
         (
             "end_date",
-            string().describe("End date (inclusive) as YYYY-MM-DD, e.g. '2026-08-13'"),
+            string().describe(
+                "End date (exclusive) as YYYY-MM-DD, e.g. '2026-08-14' to include through 2026-08-13 (matches latestEndTime from get_vitals_freshness)",
+            ),
         ),
         (
             "dimensions",
@@ -112,9 +115,15 @@ fn metric_shape() -> Fields {
             "limit",
             int()
                 .min(1)
-                .max(1000)
+                .max(10000)
                 .optional()
-                .describe("Max rows to return (default: 50)"),
+                .describe("Max rows to return per page (default: 50, max: 10000)"),
+        ),
+        (
+            "page_token",
+            string()
+                .optional()
+                .describe("nextPageToken from a previous call, to fetch the next page"),
         ),
     ]
 }
@@ -131,30 +140,31 @@ fn aggregation_arg(daily_only: bool) -> S {
     }
 }
 
-fn search_shape() -> Fields {
+fn search_shape(max_limit: i32, filter_desc: &'static str) -> Fields {
     vec![
         ("package_name", package_arg()),
         (
             "start_date",
-            string().describe("Start date (inclusive) as YYYY-MM-DD"),
+            string().describe("Start date (inclusive, UTC midnight) as YYYY-MM-DD"),
         ),
         (
             "end_date",
-            string().describe("End date (inclusive) as YYYY-MM-DD"),
+            string().describe(
+                "End date (exclusive, UTC midnight) as YYYY-MM-DD, e.g. '2026-08-14' to include through 2026-08-13",
+            ),
         ),
-        (
-            "filter",
-            string()
-                .optional()
-                .describe(r#"AIP-160 filter, e.g. "errorReportType = CRASH""#),
-        ),
+        ("filter", string().optional().describe(filter_desc)),
         (
             "limit",
-            int()
-                .min(1)
-                .max(1000)
+            int().min(1).max(max_limit).optional().describe(format!(
+                "Max results per page (default: 25, max: {max_limit})"
+            )),
+        ),
+        (
+            "page_token",
+            string()
                 .optional()
-                .describe("Max results (default: 25)"),
+                .describe("nextPageToken from a previous call, to fetch the next page"),
         ),
     ]
 }
@@ -181,6 +191,7 @@ fn count_of(res: &Value, key: &str) -> usize {
     res.get(key).and_then(Value::as_array).map_or(0, Vec::len)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn metric_tool(
     r: &mut Registry,
     name: &'static str,
@@ -189,23 +200,32 @@ fn metric_tool(
     default_metrics: &'static [&'static str],
     extra_dimensions: &'static [&'static str],
     daily_only: bool,
+    supports_user_cohort: bool,
 ) {
+    let mut extra_fields = vec![
+        ("aggregation_period", aggregation_arg(daily_only)),
+        (
+            "metrics",
+            array(string()).optional().describe(format!(
+                "Metrics to fetch (default: {})",
+                default_metrics.join(", ")
+            )),
+        ),
+    ];
+    if supports_user_cohort {
+        extra_fields.push((
+            "user_cohort",
+            string_enum(&["OS_PUBLIC", "OS_BETA", "APP_TESTERS"])
+                .optional()
+                .describe(
+                    "User cohort to query: OS_PUBLIC (default, public Android releases), APP_TESTERS (opted-in testers), or OS_BETA (Android beta OS versions; only versionCode and osBuild dimensions are supported)",
+                ),
+        ));
+    }
     r.tool(
         name,
         description,
-        object(merge(
-            metric_shape(),
-            vec![
-                ("aggregation_period", aggregation_arg(daily_only)),
-                (
-                    "metrics",
-                    array(string()).optional().describe(format!(
-                        "Metrics to fetch (default: {})",
-                        default_metrics.join(", ")
-                    )),
-                ),
-            ],
-        )),
+        object(merge(metric_shape(), extra_fields)),
         Ann::ReadOnly,
         move |c, a| async move {
             let pkg = c.package(&a)?;
@@ -241,6 +261,14 @@ fn metric_tool(
             if let Some(filter) = non_empty(&a, "filter") {
                 body["filter"] = json!(filter);
             }
+            if let Some(token) = non_empty(&a, "page_token") {
+                body["pageToken"] = json!(token);
+            }
+            if supports_user_cohort {
+                if let Some(cohort) = non_empty(&a, "user_cohort") {
+                    body["userCohort"] = json!(cohort);
+                }
+            }
             let res = c
                 .reporting
                 .post(
@@ -269,6 +297,7 @@ pub fn register(r: &mut Registry) {
         &["crashRate", "userPerceivedCrashRate", "distinctUsers"],
         &[],
         false,
+        true,
     );
 
     metric_tool(
@@ -279,6 +308,7 @@ pub fn register(r: &mut Registry) {
         &["anrRate", "userPerceivedAnrRate", "distinctUsers"],
         &[],
         false,
+        true,
     );
 
     metric_tool(
@@ -288,6 +318,7 @@ pub fn register(r: &mut Registry) {
         "errorCountMetricSet",
         &["errorReportCount", "distinctUsers"],
         &["reportType"],
+        false,
         false,
     );
 
@@ -299,6 +330,7 @@ pub fn register(r: &mut Registry) {
         &["slowStartRate", "distinctUsers"],
         &["startType"],
         true,
+        false,
     );
 
     metric_tool(
@@ -309,6 +341,7 @@ pub fn register(r: &mut Registry) {
         &["slowRenderingRate20Fps", "slowRenderingRate30Fps", "distinctUsers"],
         &[],
         true,
+        false,
     );
 
     metric_tool(
@@ -319,6 +352,7 @@ pub fn register(r: &mut Registry) {
         &["excessiveWakeupRate", "distinctUsers"],
         &[],
         true,
+        false,
     );
 
     metric_tool(
@@ -329,6 +363,7 @@ pub fn register(r: &mut Registry) {
         &["stuckBgWakelockRate", "distinctUsers"],
         &[],
         true,
+        false,
     );
 
     metric_tool(
@@ -338,6 +373,7 @@ pub fn register(r: &mut Registry) {
         "lmkRateMetricSet",
         &["userPerceivedLmkRate", "distinctUsers"],
         &[],
+        true,
         true,
     );
 
@@ -349,6 +385,7 @@ pub fn register(r: &mut Registry) {
         &["bitmapMemoryUsageP50", "bitmapMemoryUsageP90", "bitmapMemoryUsageP99", "distinctUsers"],
         &[],
         true,
+        false,
     );
 
     metric_tool(
@@ -364,6 +401,7 @@ pub fn register(r: &mut Registry) {
         ],
         &[],
         true,
+        false,
     );
 
     r.tool(
@@ -398,10 +436,26 @@ pub fn register(r: &mut Registry) {
 
     r.tool(
         "search_error_issues",
-        format!("Search grouped crash/ANR issues for an app (deduplicated stack traces). Each issue has a name containing its issue ID, type (CRASH/ANR), cause, location, errorReportCount, distinctUsers, affected versions, and an issueUri linking to the Play Console. Use the issue name with search_error_reports to read individual stack traces. {UNTRUSTED_NOTE}"),
+        format!("Search grouped crash/ANR issues for an app (deduplicated stack traces). Each issue has a name containing its trailing issue ID, type (CRASH/APPLICATION_NOT_RESPONDING/NON_FATAL), cause, location, annotations (Google's diagnostic insights and potential fixes, when available), errorReportCount, distinctUsers, affected app and OS versions, optional sampleErrorReports (pass sample_error_report_limit: 1), and an issueUri linking to the Play Console. Pass the trailing issue ID to search_error_reports with filter \"errorIssueId = <id>\" to read individual stack traces. {UNTRUSTED_NOTE}"),
         object(merge(
-            search_shape(),
-            vec![("order_by", string().optional().describe("Sort order, e.g. 'errorReportCount desc' or 'distinctUsers desc'"))],
+            search_shape(
+                1000,
+                r#"AIP-160 filter over issue fields (errorIssueType, versionCode, apiLevel, deviceModel, deviceBrand, deviceType, appProcessState, isUserPerceived), e.g. "errorIssueType = CRASH" or "versionCode = 415 AND errorIssueType = ANR""#,
+            ),
+            vec![
+                (
+                    "order_by",
+                    string().optional().describe(
+                        "Sort order, e.g. 'errorReportCount desc' or 'distinctUsers desc'",
+                    ),
+                ),
+                (
+                    "sample_error_report_limit",
+                    int().min(0).max(1).optional().describe(
+                        "Number of sample error report resource names to include per issue (0 or 1; default: 0)",
+                    ),
+                ),
+            ],
         )),
         Ann::ReadOnly,
         search_error_issues,
@@ -409,8 +463,11 @@ pub fn register(r: &mut Registry) {
 
     r.tool(
         "search_error_reports",
-        format!(r#"Search individual crash/ANR error reports for an app, including reportText with the raw stack trace, device info and app version. Filter to one issue with a filter like "issue = 'apps/com.acme.app/errorIssues/<id>'" using an issue name from search_error_issues. {UNTRUSTED_NOTE}"#),
-        object(search_shape()),
+        format!(r#"Search individual crash/ANR error reports for an app, including reportText with the raw stack trace, deviceModel, osVersion, appVersion and vcsInformation. Filter to one issue with "errorIssueId = <id>" using the trailing issue ID from an issue's name returned by search_error_issues, or fetch a specific report with "errorReportId = <id>". Returns at most 100 reports per page; pass page_token from nextPageToken for more. {UNTRUSTED_NOTE}"#),
+        object(search_shape(
+            100,
+            r#"AIP-160 filter over report fields (errorIssueId, errorReportId, errorIssueType, versionCode, apiLevel, deviceModel, deviceBrand, deviceType, appProcessState, isUserPerceived), e.g. "errorIssueId = 1234" or "errorIssueType = CRASH""#,
+        )),
         Ann::ReadOnly,
         search_error_reports,
     );
@@ -466,8 +523,10 @@ async fn search_error_issues(c: Ctx, a: Args) -> Result<Value> {
     let pkg = c.package(&a)?;
     let params = interval_params(&a)?
         .add("pageSize", a.get("limit").cloned().unwrap_or(json!(25)))
+        .add("pageToken", non_empty(&a, "page_token"))
         .add("filter", non_empty(&a, "filter"))
-        .add("orderBy", non_empty(&a, "order_by"));
+        .add("orderBy", non_empty(&a, "order_by"))
+        .add("sampleErrorReportLimit", a.get("sample_error_report_limit"));
     let res = c
         .reporting
         .get(&format!("/apps/{}/errorIssues:search", enc(&pkg)), params)
@@ -485,6 +544,7 @@ async fn search_error_reports(c: Ctx, a: Args) -> Result<Value> {
     let pkg = c.package(&a)?;
     let params = interval_params(&a)?
         .add("pageSize", a.get("limit").cloned().unwrap_or(json!(25)))
+        .add("pageToken", non_empty(&a, "page_token"))
         .add("filter", non_empty(&a, "filter"));
     let res = c
         .reporting

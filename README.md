@@ -135,7 +135,9 @@ To update, download the new release.
 ## Getting a service account key
 
 1. In the [Google Cloud console](https://console.cloud.google.com), select or create a project and
-   enable the **Google Play Android Developer API**.
+   enable the **Google Play Android Developer API** — and also enable the **Google Play Developer
+   Reporting API** (`playdeveloperreporting.googleapis.com`) if you use any of the Android vitals
+   tools, `list_apps`, or `get_release_filter_options`.
 2. Go to **IAM & Admin → Service accounts → Create service account**. You can skip the optional
    "grant access" steps — Play Console permissions are granted separately, not via Cloud IAM roles.
 3. Open the new service account, go to the **Keys** tab, and choose **Add key → Create new key →
@@ -430,7 +432,7 @@ These work on the developer account, not on one app, and take `developer_id` (or
 | `query_stuck_wakelock_rate`   | Users with a background wakelock held for over an hour (battery drain)      |
 | `query_memory_usage`          | Anon RSS + swap memory usage percentiles                                    |
 | `query_bitmap_memory_usage`   | Bitmap memory usage percentiles                                             |
-| `search_error_issues`         | Grouped crash/ANR issues with cause, location, counts and Play Console link |
+| `search_error_issues`         | Grouped crash/ANR issues with cause, location, annotations, counts and Play Console link |
 | `search_error_reports`        | Individual error reports including the raw stack trace                      |
 
 ### Apps
