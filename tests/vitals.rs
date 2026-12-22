@@ -87,22 +87,27 @@ async fn uses_utc_for_hourly_aggregation_and_passes_dimensions_filter_limit_pagi
 }
 
 #[tokio::test]
-async fn query_error_counts_does_not_expose_user_cohort() {
+async fn user_cohort_is_only_offered_where_the_api_supports_more_than_os_public() {
     let e = default_env(register).await;
-    let crash_props = &e
-        .registry
-        .entry("query_crash_rate")
-        .unwrap()
-        .schema
-        .input_schema()["properties"];
-    let count_props = &e
-        .registry
-        .entry("query_error_counts")
-        .unwrap()
-        .schema
-        .input_schema()["properties"];
-    assert!(crash_props.get("user_cohort").is_some());
-    assert!(count_props.get("user_cohort").is_none());
+    for (tool, offered) in [
+        ("query_crash_rate", true),
+        ("query_anr_rate", true),
+        ("query_lmk_rate", true),
+        ("query_error_counts", false),
+        ("query_slow_start_rate", false),
+        ("query_slow_rendering_rate", false),
+        ("query_excessive_wakeup_rate", false),
+        ("query_stuck_wakelock_rate", false),
+        ("query_bitmap_memory_usage", false),
+        ("query_memory_usage", false),
+    ] {
+        let schema = e.registry.entry(tool).unwrap().schema.input_schema();
+        assert_eq!(
+            schema["properties"].get("user_cohort").is_some(),
+            offered,
+            "{tool}"
+        );
+    }
 }
 
 #[tokio::test]

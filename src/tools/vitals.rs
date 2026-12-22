@@ -330,7 +330,7 @@ pub fn register(r: &mut Registry) {
         &["slowStartRate", "distinctUsers"],
         &["startType"],
         true,
-        true,
+        false,
     );
 
     metric_tool(
@@ -341,7 +341,7 @@ pub fn register(r: &mut Registry) {
         &["slowRenderingRate20Fps", "slowRenderingRate30Fps", "distinctUsers"],
         &[],
         true,
-        true,
+        false,
     );
 
     metric_tool(
@@ -352,7 +352,7 @@ pub fn register(r: &mut Registry) {
         &["excessiveWakeupRate", "distinctUsers"],
         &[],
         true,
-        true,
+        false,
     );
 
     metric_tool(
@@ -363,7 +363,7 @@ pub fn register(r: &mut Registry) {
         &["stuckBgWakelockRate", "distinctUsers"],
         &[],
         true,
-        true,
+        false,
     );
 
     metric_tool(
@@ -385,7 +385,7 @@ pub fn register(r: &mut Registry) {
         &["bitmapMemoryUsageP50", "bitmapMemoryUsageP90", "bitmapMemoryUsageP99", "distinctUsers"],
         &[],
         true,
-        true,
+        false,
     );
 
     metric_tool(
@@ -401,7 +401,7 @@ pub fn register(r: &mut Registry) {
         ],
         &[],
         true,
-        true,
+        false,
     );
 
     r.tool(
